@@ -1,0 +1,228 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Timer } from 'claude-code'
+
+import { countedFacts, triviaFacts } from './facts'
+import type { Kind } from './facts'
+import { LOOKUPS, findFact, resetLookups } from './lookups'
+import { changeLedger, dayOf, readLedger } from './tally'
+
+// Which fact shows, and when. Every FACT_MS a new one takes the song's place in
+// the band, unless a song is playing: then nothing advances and nothing is
+// looked up. The kinds take turns as the design says (./facts.ts); `order` is
+// the pure part, which only ranks the ids, and the timer tries them best first.
+//
+// Written here, read by ./register.tsx, which declares the same atoms.
+const fact = atom({ plugin: 'context-band', key: 'fact' } as const, null)
+const track = atom({ plugin: 'context-band', key: 'track' } as const, null)
+
+export const FACT_MS = 20_000
+// A lookup that has not answered by then loses its turn; it runs on, to fill
+// its cache for later.
+const LOOKUP_WAIT_MS = 2_000
+
+const MINUTE_MS = 60_000
+const NEEDS_EVERY = 3
+const NEEDS_GAP_MS = 10 * MINUTE_MS
+const SPECIAL_GAP_MS = 15 * MINUTE_MS
+const NEWS_GAP_MS = 24 * 60 * MINUTE_MS
+const MINE_SHARE = 2 / 3
+const KEPT = 400
+
+export type Turn = { count: number; shown: { id: string; at: number }[] }
+
+type Entry = { id: string; kind: Kind }
+
+const shuffled = (ids: string[], random: () => number): string[] => {
+  const out = [...ids]
+
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1))
+    const held = out[i] as string
+
+    out[i] = out[j] as string
+    out[j] = held
+  }
+
+  return out
+}
+
+// A fact of the minute (12:34) is true for a minute only.
+const isSpecialMinute = (id: string): boolean => id.startsWith('minute-')
+
+// The ids of one kind in the order to try them: those not yet shown in this
+// round first, each group at random. A round ends once every id of the kind has
+// had its turn.
+const rounded = (ids: string[], shown: Turn['shown'], random: () => number): string[] => {
+  const all = new Set(ids)
+  let round = new Set<string>()
+
+  for (const { id } of shown) {
+    if (!all.has(id)) continue
+
+    round.add(id)
+
+    if (round.size >= all.size) round = new Set()
+  }
+
+  return [
+    ...shuffled(ids.filter(id => !round.has(id)), random),
+    ...shuffled(ids.filter(id => round.has(id)), random),
+  ]
+}
+
+// The ids of the pool, best first: the first that gives a text is shown.
+// 1. News (a record, a milestone, a special minute) takes the next turn, once;
+//    special minutes at least 15 minutes apart.
+// 2. Every third turn, what needs the user, each fact at most every 10 minutes.
+// 3. Otherwise about two in three turns go to the user's own numbers, the rest
+//    to trivia; each falls back on the other.
+export const order = (pool: Entry[], turn: Turn, now: number, random: () => number): string[] => {
+  const ids = (kind: Kind): string[] => pool.filter(f => f.kind === kind).map(f => f.id)
+  const lastShown = (id: string): number =>
+    turn.shown.reduce((last, s) => (s.id === id ? Math.max(last, s.at) : last), -Infinity)
+  const isSpecialRecent = turn.shown.some(s => isSpecialMinute(s.id) && now - s.at < SPECIAL_GAP_MS)
+
+  const news = ids('now').filter(id =>
+    isSpecialMinute(id) ? !isSpecialRecent : now - lastShown(id) >= NEWS_GAP_MS,
+  )
+  const needs =
+    turn.count % NEEDS_EVERY === NEEDS_EVERY - 1
+      ? ids('needs').filter(id => now - lastShown(id) >= NEEDS_GAP_MS)
+      : []
+  const minePart = rounded(ids('mine'), turn.shown, random)
+  const triviaPart = rounded(ids('trivia'), turn.shown, random)
+
+  return [
+    ...shuffled(news, random),
+    ...shuffled(needs, random),
+    ...(minePart.length > 0 && random() < MINE_SHARE
+      ? [...minePart, ...triviaPart]
+      : [...triviaPart, ...minePart]),
+  ]
+}
+
+// ---- asking ----
+
+// Lookups still running, so that one is never started twice.
+const pending = new Map<string, Promise<string | null>>()
+
+// How to start a lookup: the id's own closure over `$` and the time.
+export type Start = () => Promise<string | null>
+
+async function ask($: EngineInterface, id: string, start: Start): Promise<string | null> {
+  if (pending.has(id)) return null
+
+  const run = start().catch(() => null)
+
+  pending.set(id, run)
+  void run.then(() => pending.delete(id))
+
+  return new Promise(resolve => {
+    const timer = $.clock.after(LOOKUP_WAIT_MS, () => resolve(null))
+
+    void run.then(text => {
+      timer.cancel()
+      resolve(text)
+    })
+  })
+}
+
+// The first id that gives a text. A lookup that gives none, or is too slow, is
+// skipped in favour of the next id.
+export async function firstText(
+  $: EngineInterface,
+  ids: string[],
+  texts: ReadonlyMap<string, string>,
+  lookups: ReadonlyMap<string, Start>,
+): Promise<{ id: string; text: string } | null> {
+  for (const id of ids) {
+    const known = texts.get(id)
+    const start = lookups.get(id)
+    const text = known ?? (start === undefined ? null : await ask($, id, start))
+
+    if (text !== null && text !== '') return { id, text }
+  }
+
+  return null
+}
+
+// ---- the timer ----
+
+let turn: Turn = { count: 0, shown: [] }
+let timer: Timer | undefined
+let isBusy = false
+let session: string | undefined
+
+async function sessionId($: EngineInterface): Promise<string> {
+  session ??= await $.session.id().catch(() => 'session')
+
+  return session
+}
+
+// A record shown as news is not news in any other session that day.
+async function announce($: EngineInterface, id: string, now: number): Promise<void> {
+  const key = id.slice('record-'.length)
+
+  await changeLedger($, ledger => {
+    const best = ledger.best[key]
+
+    return best === undefined ? ledger : { ...ledger, best: { ...ledger.best, [key]: { ...best, announced: dayOf(now) } } }
+  })
+}
+
+async function tick($: EngineInterface): Promise<void> {
+  if (isBusy) return
+
+  isBusy = true
+
+  try {
+    if ((await read($, track))?.isPlaying === true) return
+
+    const now = await $.clock.now()
+    const ledger = await readLedger($)
+    const facts = [...triviaFacts(now), ...(ledger === null ? [] : countedFacts(ledger, now, await sessionId($)))]
+    const lookups = new Map<string, Start>(LOOKUPS.map(l => [l.id, () => findFact($, l.id, now)]))
+    const pool = [...facts, ...LOOKUPS].map(({ id, kind }) => ({ id, kind }))
+    const found = await firstText(
+      $,
+      order(pool, turn, now, Math.random),
+      new Map(facts.map(f => [f.id, f.text])),
+      lookups,
+    )
+
+    turn.count += 1
+
+    if (found === null) return
+
+    turn.shown = [...turn.shown, { id: found.id, at: now }].slice(-KEPT)
+    await update($, fact, () => found.text)
+
+    if (found.id.startsWith('record-') && pool.some(f => f.id === found.id && f.kind === 'now')) {
+      await announce($, found.id, now)
+    }
+  } catch {
+    // The fact is a nicety: nothing here may reach the session.
+  } finally {
+    isBusy = false
+  }
+}
+
+// A session starts over: the facts shown, the lookups, the timer.
+export async function resetFacts($: EngineInterface): Promise<void> {
+  timer?.cancel()
+  timer = undefined
+  turn = { count: 0, shown: [] }
+  session = undefined
+  pending.clear()
+  resetLookups()
+  await update($, fact, () => null)
+}
+
+// One timer for the session, however often this is called. The first fact does
+// not wait for it, but for `ready` (the first look at Spotify).
+export function startFacts($: EngineInterface, ready: Promise<void> = Promise.resolve()): void {
+  if (timer !== undefined) return
+
+  timer = $.clock.every(FACT_MS, () => void tick($))
+  void ready.then(() => tick($))
+}

@@ -456,18 +456,24 @@ async function findGithub($: EngineInterface, spec: Spec, now: number): Promise<
   return text
 }
 
-function lookupOf(spec: Spec): Lookup {
-  return {
-    id: spec.id,
-    kind: spec.kind,
-    async find($, now) {
-      try {
-        return spec.tier === 'gh' ? await findGithub($, spec, now) : await findGit($, spec, now)
-      } catch {
-        return null
-      }
-    },
+async function runSpec($: EngineInterface, spec: Spec, now: number): Promise<string | null> {
+  try {
+    return spec.tier === 'gh' ? await findGithub($, spec, now) : await findGit($, spec, now)
+  } catch {
+    return null
   }
 }
 
+function lookupOf(spec: Spec): Lookup {
+  return { id: spec.id, kind: spec.kind, find: ($, now) => runSpec($, spec, now) }
+}
+
 export const LOOKUPS: readonly Lookup[] = SPECS.map(lookupOf)
+
+// One lookup by its id, for a caller that may not pass `$` to a function it
+// holds in a variable (the engine allows `$` only to a function it can see).
+export async function findFact($: EngineInterface, id: string, now: number): Promise<string | null> {
+  const spec = SPECS.find(s => s.id === id)
+
+  return spec === undefined ? null : runSpec($, spec, now)
+}

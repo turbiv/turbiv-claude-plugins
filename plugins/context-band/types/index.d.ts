@@ -48,6 +48,7 @@ declare module 'claude-code' {
       isListOpen: boolean
       pace: Pace
       awake: boolean
+      fact: string | null
     }
   }
 }

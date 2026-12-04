@@ -14,6 +14,7 @@ import { hookCount, resetCounting, startCounting } from './count'
 import { breakdown, clipLabel, hookActivity, resetActivity, runningItems } from './activity'
 import { CRAB_HEIGHT, CRAB_WIDTH, crabAlt, crabSvg, moodOf } from './crab'
 import { hookPace, loadBaselines, resetPace, startPace } from './pace'
+import { resetFacts, startFacts } from './rotate'
 
 const meter = atom({ plugin: 'context-band', key: 'meter' } as const, null)
 const track = atom({ plugin: 'context-band', key: 'track' } as const, null)
@@ -26,6 +27,8 @@ const activity = atom({ plugin: 'context-band', key: 'activity' } as const, {
 const pace = atom({ plugin: 'context-band', key: 'pace' } as const, { level: 0, cooling: false })
 // Written by ./awake.ts, which declares the same atom.
 const awake = atom({ plugin: 'context-band', key: 'awake' } as const, false)
+// Written by ./rotate.ts, which declares the same atom.
+const fact = atom({ plugin: 'context-band', key: 'fact' } as const, null)
 // Whether the list of everything running is open under the band.
 const isListOpen = atom({ plugin: 'context-band', key: 'isListOpen' } as const, false)
 
@@ -270,13 +273,16 @@ const pollSpotify = async ($: EngineInterface): Promise<void> => {
 // own status line, so there the mod draws nothing and never polls Spotify.
 let spotifyTimer: Timer | undefined
 
-const startSpotify = ($: EngineInterface): void => {
+// Resolves once the first poll has answered, so the facts do not look anything
+// up before they know whether a song plays.
+const startSpotify = ($: EngineInterface): Promise<void> => {
   if (spotifyTimer !== undefined) {
-    return
+    return Promise.resolve()
   }
 
   spotifyTimer = $.clock.every(SPOTIFY_POLL_MS, () => void pollSpotify($))
-  void pollSpotify($)
+
+  return pollSpotify($)
 }
 
 // One thing running: what it is. Several: how many, and of what kinds.
@@ -307,6 +313,7 @@ export const register: Register = on => {
     await resetPace($)
     await resetAwake($)
     resetCounting()
+    await resetFacts($)
     await startCounting($, e.isInteractive || e.surface !== null)
     await loadBaselines($)
     const usage = await $.session.usage()
@@ -314,7 +321,7 @@ export const register: Register = on => {
     await update($, meter, () => toMeter(usage.context, usage.rateLimits, usage.cost))
 
     if ((await $.session.surfaces()).some(surface => surface !== 'terminal')) {
-      startSpotify($)
+      startFacts($, startSpotify($))
       startPace($)
     }
 
@@ -326,7 +333,7 @@ export const register: Register = on => {
     await startCounting($, true)
 
     if (e.surface !== 'terminal') {
-      startSpotify($)
+      startFacts($, startSpotify($))
       startPace($)
     }
 
@@ -354,6 +361,7 @@ export const register: Register = on => {
 
     const m = await read($, meter)
     const song = await read($, track)
+    const fun = await read($, fact)
     const running = runningItems(await read($, activity), e.props.isWorking)
 
     if (e.props.hasSurvey || m === null) {
@@ -459,14 +467,14 @@ export const register: Register = on => {
               )}
             </Text>
           </Box>
-          {song === null ? null : (
+          {song?.isPlaying === true ? (
             <Text wrap="truncate-end">
-              <Text color={song.isPlaying ? SPOTIFY_GREEN : 'subtle'}>
-                {song.isPlaying ? '♫ ' : '⏸ '}
-              </Text>
-              <Text color={song.isPlaying ? 'text' : 'subtle'}>{clip(song.title)}</Text>
+              <Text color={SPOTIFY_GREEN}>{'♫ '}</Text>
+              <Text color="text">{clip(song.title)}</Text>
               {song.artist === '' ? null : <Text dimColor>{` — ${clip(song.artist)}`}</Text>}
             </Text>
+          ) : fun === null ? null : (
+            <Text wrap="truncate-end">{fun}</Text>
           )}
         </Box>
         {isOpen

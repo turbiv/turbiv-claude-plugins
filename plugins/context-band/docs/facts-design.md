@@ -1,6 +1,6 @@
 # Band facts: design
 
-Status: waiting for approval. 4 December 2026.
+Status: approved by the user on 4 December 2026.
 
 ## What and why
 

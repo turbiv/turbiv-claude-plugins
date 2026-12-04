@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: 10-approve-ok-keeps-warn-open
-context:
-  scaffold_script: fixture.sh

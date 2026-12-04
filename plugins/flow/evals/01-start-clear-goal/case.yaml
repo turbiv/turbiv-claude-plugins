@@ -1,4 +1,0 @@
-schema_version: "1.1"
-name: 01-start-clear-goal
-context:
-  scaffold_script: fixture.sh

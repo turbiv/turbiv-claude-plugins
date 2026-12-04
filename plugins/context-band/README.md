@@ -52,7 +52,7 @@ It shows:
 
 ## What it saves and runs
 
-- It keeps counts and records, the names of tools and models used (for 60 days), today's file names (for "Most edited today"), the ids of recent sessions and the latest answers from GitHub. They are in the plugin's own store, a small JSON file under your Claude Code configuration folder on this computer. That file is never sent anywhere.
+- It keeps counts and records, the days you used Claude and the minutes it worked, the time of your last prompt, the names of tools and models used (for 60 days), today's file names (for "Most edited today"), the ids of recent sessions and the latest answers from GitHub. They are in the plugin's own store, a small JSON file under your Claude Code configuration folder on this computer. That file is never sent anywhere.
 - Words such as "please" and "sorry" are counted in your prompts and Claude's replies. The text of prompts and replies is never kept.
 - Facts about the project run `git`, and facts about GitHub run `gh`, both read-only. `gh` uses your own sign-in. If `gh` is missing or signed out, its facts are hidden.
 - The first time, it reads the dates (not the contents) of your old chat files, once, to work out the streaks.

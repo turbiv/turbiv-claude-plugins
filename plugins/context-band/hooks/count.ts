@@ -49,6 +49,9 @@ let waits: Span[] = []
 let lastSign: number | null = null
 let lastBeat: number | null = null
 let lastStream = 0
+let lastId = 'session'
+// A reload in the middle of a turn loses what its first part waited and slept.
+let countingFrom = 0
 const background = new Map<string, number>()
 
 // Everything that talks to the engine or the store runs here, one after the
@@ -100,12 +103,15 @@ async function now($: EngineInterface): Promise<number> {
   }
 }
 
+// A refused answer gives the last one: another id would count as another session.
 async function idOf($: EngineInterface): Promise<string> {
   try {
-    return await $.session.id()
+    lastId = await $.session.id()
   } catch {
-    return 'session'
+    // The last one stands.
   }
+
+  return lastId
 }
 
 // ---- time the computer slept ----
@@ -295,7 +301,10 @@ export async function startCounting($: EngineInterface, isPerson: boolean): Prom
 
   const when = now($)
 
-  enqueue(async () => firstFill($, await when))
+  enqueue(async () => {
+    countingFrom = await when
+    await firstFill($, countingFrom)
+  })
 }
 
 const SPEECH = {
@@ -450,7 +459,7 @@ export async function noteTurnEnd(
 
       sign(at)
 
-      const busy = workedSpans(at - turn.durationMs, at, at)
+      const busy = workedSpans(Math.max(at - turn.durationMs, countingFrom), at, at)
       const worked = busy.reduce((sum, s) => sum + (s.to - s.from), 0)
 
       bump(delta.sums, 'tokens', turn.tokens)

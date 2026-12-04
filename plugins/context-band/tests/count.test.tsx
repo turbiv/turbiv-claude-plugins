@@ -273,7 +273,9 @@ test('a session notes that it waits, and that it stopped', async ($, on) => {
 })
 
 test("a subagent's turn adds to the subagents' time and not to the turn's", async ($, on) => {
-  await boot($, on)
+  const { clock } = await boot($, on)
+
+  await clock.advance(6 * MIN)
   await endTurn($, 5 * MIN, { agentId: 'a1' })
   await endTurn($, 3 * MIN, { agentId: 'a2' })
   await endTurn($, 2 * MIN)
@@ -555,7 +557,9 @@ test("a subagent's waiting is not its working time", async ($, on) => {
 })
 
 test('an interrupted turn counts its time and none of its answer', async ($, on) => {
-  await boot($, on)
+  const { clock } = await boot($, on)
+
+  await clock.advance(3 * MIN)
   await endTurn($, 2 * MIN, { isAborted: true, reason: 'aborted', answer: 'Sorry, I was cut o' })
 
   const day = today(await ledger(), NOW)
@@ -595,6 +599,27 @@ test('a reload is not another session', async ($, on) => {
   await endTurn($)
 
   expect((await sums()).sessions).toBe(1)
+})
+
+test('a session id that is refused once is not another session', async ($, on) => {
+  const { session } = await boot($, on)
+
+  session.id = 'mine'
+  await endTurn($)
+  Object.defineProperty(session, 'id', {
+    get: () => {
+      throw new Error('refused')
+    },
+    configurable: true,
+  })
+  await endTurn($)
+  Object.defineProperty(session, 'id', { value: 'mine', writable: true })
+  await endTurn($)
+
+  const day = today(await ledger(), NOW)
+
+  expect(day.sums.sessions).toBe(1)
+  expect(day.tops.sessionsAtOnce).toBe(1)
 })
 
 test('/clear and /resume start another chat and another session', async ($, on) => {
@@ -651,6 +676,21 @@ test('a turn the computer slept through counts the time awake', async ($, on) =>
   await clock.advance(9 * 60 * MIN)
   await read($, replies)
   await clock.advance(2 * MIN)
+  await endTurn($, 9 * 60 * MIN + 5 * MIN)
+
+  const l = await ledger()
+
+  expect(today(l, NOW + 9 * 60 * MIN).tops.turnMs).toBe(5 * MIN)
+  expect(l.best.busyDay?.value).toBe(5)
+})
+
+test('a reload in a turn the computer slept through does not count the sleep', async ($, on) => {
+  const { clock, start } = await boot($, on)
+
+  await submit($, 'go')
+  await clock.advance(9 * 60 * MIN)
+  await start()
+  await clock.advance(5 * MIN)
   await endTurn($, 9 * 60 * MIN + 5 * MIN)
 
   const l = await ledger()

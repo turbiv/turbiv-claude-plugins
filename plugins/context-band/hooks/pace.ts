@@ -2,6 +2,7 @@ import { atom, update } from 'claude-code'
 import type { EngineInterface, On, Timer } from 'claude-code'
 
 import type { Baseline, Level, Pace } from '../types'
+import { noteModel } from './count'
 
 // How hard the session works: the output tokens (the model's answer, its
 // thinking and its tool calls, subagents' too) of the last minute, against the
@@ -210,7 +211,10 @@ export function startPace($: EngineInterface): void {
 
 export function hookPace(on: On): void {
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId === undefined) model = e.model
+    if (e.agentId === undefined) {
+      model = e.model
+      noteModel(model)
+    }
 
     const stream = next(e)
     let estimated = 0

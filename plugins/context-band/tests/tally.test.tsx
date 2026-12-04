@@ -271,6 +271,58 @@ test('a change that keeps losing is given up after five tries', async () => {
   expect(state.writes).toBe(0)
 })
 
+test('a record written by a newer version is left alone, any other unreadable one is replaced', async () => {
+  const newer = { v: 2, days: 'in a shape this version does not know' }
+  const a = engine()
+
+  a.state.held.value = newer
+  a.state.held.version = 1
+  await changeLedger(a.$, l => mergeDelta(l, delta({ sums: { prompts: 1 } }), 's', 1_000))
+  expect(a.state.held.value).toBe(newer)
+  expect(a.state.writes).toBe(0)
+
+  for (const junk of [{ v: 'x' }, { v: 1, days: 5 }, 'text', { v: 0 }]) {
+    const b = engine()
+
+    b.state.held.value = junk
+    b.state.held.version = 1
+    await changeLedger(b.$, l => mergeDelta(l, delta({ sums: { prompts: 1 } }), 's', 1_000))
+    expect((await readLedger(b.$))?.total.prompts).toBe(1)
+  }
+})
+
+test('a write the store refuses uses up one try, and the next goes on', async () => {
+  const { $, state } = engine()
+  const set = $.store.set
+  let tries = 0
+  let refused = 0
+
+  $.store.set = async (...args: unknown[]) => {
+    if (refused++ < 2) throw new Error('the lock is busy')
+
+    return set(...args)
+  }
+  await changeLedger($, l => {
+    tries++
+
+    return mergeDelta(l, delta({ sums: { prompts: 1 } }), 's', 1_000)
+  })
+
+  expect(tries).toBe(3)
+  expect(state.writes).toBe(1)
+  expect((await readLedger($))?.total.prompts).toBe(1)
+
+  // Refused every time: five tries, then it gives up without throwing.
+  refused = -100
+  tries = 0
+  await changeLedger($, l => {
+    tries++
+
+    return l
+  })
+  expect(tries).toBe(5)
+})
+
 test('a failing store never reaches the session', async () => {
   const $ = {
     store: {

@@ -1,8 +1,9 @@
-import { atom, update } from 'claude-code'
+import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On, ToolResultOf } from 'claude-code'
 
 import type { Activity, ActivityItem, ActivityKind } from '../types'
 import { wake } from './awake'
+import { noteBackgroundEnd, noteBackgroundStart, noteTool, noteTurnEnd, notePrompt } from './count'
 
 // What the session has running: the main loop's tool calls in flight, and the
 // background work (shells, subagents, monitors, workflows) that outlives them.
@@ -235,11 +236,27 @@ export async function resetActivity($: EngineInterface): Promise<void> {
   await update($, activity, a => ({ ...a, tools: [] }))
 }
 
+// A finished call, for the counts: not one a plugin above refused.
+const countCall = (
+  tool: string,
+  args: Args,
+  done: { result?: unknown; isError?: boolean; deny?: string },
+  isSubagent: boolean,
+): void => {
+  if (done.deny === undefined) {
+    noteTool({ tool, args, result: done.result, isError: done.isError === true, isSubagent })
+  }
+}
+
 export function hookActivity(on: On): void {
   on('tool.call', async ($, e, next) => {
     // A subagent's own calls: the Agent call that started it stands for them.
     if (e.agentId !== undefined) {
-      return next(e)
+      const done = await next(e)
+
+      countCall(e.tool, e as unknown as Args, done, true)
+
+      return done
     }
 
     const args = e as unknown as Args
@@ -253,6 +270,9 @@ export function hookActivity(on: On): void {
 
     try {
       const result = await next(e)
+
+      countCall(e.tool, args, result, false)
+
       const taskId =
         result.deny === undefined && result.isError !== true
           ? backgroundTaskOf(e.tool, result.result)
@@ -264,6 +284,7 @@ export function hookActivity(on: On): void {
           kind: kindOfCall(e.tool),
           label: backgroundLabel(e.tool, args, result.result),
         }
+        noteBackgroundStart(moved.id)
         await update($, activity, a => ({
           ...a,
           background: [...a.background.filter(b => b.id !== moved.id), moved],
@@ -284,7 +305,10 @@ export function hookActivity(on: On): void {
   on('prompt.submit', async ($, e, next) => {
     const ended = e.origin.kind === 'task-notification' ? parseTaskEnd(e.text) : undefined
 
+    await notePrompt($, e.text, e.command === undefined ? e.origin.kind : 'command')
+
     if (ended !== undefined) {
+      noteBackgroundEnd(ended.taskId)
       await update($, activity, a => ({
         ...a,
         background: a.background.filter(b => b.id !== ended.taskId),
@@ -299,6 +323,12 @@ export function hookActivity(on: On): void {
   on('classic.Stop', async ($, e, next) => {
     const tasks = (e as { background_tasks?: BackgroundSummary[] }).background_tasks
 
+    if (tasks !== undefined) {
+      const kept = new Set(tasks.map(t => t.id))
+
+      for (const b of (await read($, activity)).background) if (!kept.has(b.id)) noteBackgroundEnd(b.id)
+    }
+
     await update($, activity, a => ({
       tools: [],
       background: tasks === undefined ? a.background : tasks.map(fromSummary),
@@ -309,6 +339,8 @@ export function hookActivity(on: On): void {
 
   on('turn.complete', async ($, e, next) => {
     const agentId = e.agentId
+
+    if (agentId !== undefined) noteBackgroundEnd(agentId)
 
     await update($, activity, a =>
       agentId === undefined
@@ -321,6 +353,13 @@ export function hookActivity(on: On): void {
     // Your turn: the crab stays awake while you type. A background subagent's
     // turn is not yours to answer.
     if (agentId === undefined) await wake($)
+
+    await noteTurnEnd($, {
+      answer: e.answer,
+      durationMs: e.durationMs,
+      isSubagent: agentId !== undefined,
+      tokens: e.usage?.output_tokens ?? 0,
+    })
 
     return next(e)
   })

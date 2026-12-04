@@ -10,6 +10,7 @@ import type {
 
 import type { ActivityItem, Billing, Limit, Meter, Track } from '../types'
 import { resetAwake } from './awake'
+import { hookCount, resetCounting, startCounting } from './count'
 import { breakdown, clipLabel, hookActivity, resetActivity, runningItems } from './activity'
 import { CRAB_HEIGHT, CRAB_WIDTH, crabAlt, crabSvg, moodOf } from './crab'
 import { hookPace, loadBaselines, resetPace, startPace } from './pace'
@@ -298,12 +299,15 @@ const activityText = (items: ActivityItem[]): string => {
 export const register: Register = on => {
   hookActivity(on)
   hookPace(on)
+  hookCount(on)
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     await resetActivity($)
     await resetPace($)
     await resetAwake($)
+    resetCounting()
+    await startCounting($, e.isInteractive || e.surface !== null)
     await loadBaselines($)
     const usage = await $.session.usage()
     await detectBilling($, usage.cost?.usd ?? null)
@@ -318,7 +322,9 @@ export const register: Register = on => {
   })
 
   // A session that began in a terminal and is later opened in an app.
-  on('session.attach', ($, e, next) => {
+  on('session.attach', async ($, e, next) => {
+    await startCounting($, true)
+
     if (e.surface !== 'terminal') {
       startSpotify($)
       startPace($)

@@ -375,24 +375,41 @@ export async function readLedger($: EngineInterface): Promise<Ledger | null> {
   }
 }
 
+// A record a newer version of the plugin wrote: its `v` is a number above 1.
+// It is not ours to replace.
+const isNewer = (stored: unknown): boolean =>
+  isRecord(stored) && typeof stored.v === 'number' && stored.v > 1
+
 // Reads the newest record, applies the change and writes it only if nobody
-// wrote in between; if somebody did, applies it again to what they wrote. After
-// a few misses it gives up: the band carries on, and the counts may be lost.
+// wrote in between; if somebody did, applies it again to what they wrote. A
+// write the store refuses (its lock was busy) uses up a try like a lost one.
+// After a few misses it gives up: the band carries on, and the counts may be
+// lost. A record that cannot be read is replaced by an empty one, unless a
+// newer version wrote it: then the change is dropped.
 export async function changeLedger($: EngineInterface, change: (l: Ledger) => Ledger): Promise<void> {
   try {
     for (let i = 0; i < MAX_TRIES; i++) {
       const held = await $.store.get(STORE_KEY, { isVersioned: true })
-      const next = change(parseLedger(held.value) ?? freshLedger(Date.now()))
-      const { isSet } = await $.store.set(STORE_KEY, next, { ifVersion: held.version })
+      const parsed = parseLedger(held.value)
 
-      if (isSet) return
+      if (parsed === null && isNewer(held.value)) return
+
+      const next = change(parsed ?? freshLedger(Date.now()))
+
+      try {
+        const { isSet } = await $.store.set(STORE_KEY, next, { ifVersion: held.version })
+
+        if (isSet) return
+      } catch {
+        // The store's lock was busy: try again.
+      }
     }
   } catch {
     // The store is a convenience: nothing here may reach the session.
   }
 }
 
-const jsonlDays = async ($: EngineInterface, dir: string): Promise<string[]> => {
+async function jsonlDays($: EngineInterface, dir: string): Promise<string[]> {
   try {
     return (await $.fs.list(dir))
       .filter(f => f.kind === 'file' && f.name.endsWith('.jsonl') && f.mtimeMs > 0)

@@ -210,6 +210,19 @@ test('the main language is shown by the size of its files', async () => {
   boot(argv => (is(argv, 'ls-tree') ? { stdout: entry(9_000, 'logo.png') + '\0' } : undefined))
 
   expect(await lookup('git-language').find($, NOW)).toBeNull()
+
+  // Under half is not "mostly": 495 of 1,000 is 49.5%, which must not show as 50%.
+  boot(argv => (is(argv, 'ls-tree') ? { stdout: [entry(495, 'a.ts'), entry(300, 'b.py'), entry(205, 'c.go')].join('\0') + '\0' } : undefined))
+
+  expect(await lookup('git-language').find($, NOW)).toBeNull()
+
+  boot(argv => (is(argv, 'ls-tree') ? { stdout: [entry(500, 'a.ts'), entry(300, 'b.py'), entry(200, 'c.go')].join('\0') + '\0' } : undefined))
+
+  expect(await lookup('git-language').find($, NOW)).toBe('Mostly TypeScript: 50% of the code')
+
+  boot(argv => (is(argv, 'ls-tree') ? { stdout: [entry(23, 'a.ts'), entry(20, 'b.py'), entry(20, 'c.go'), entry(19, 'd.rb'), entry(18, 'e.rs')].join('\0') + '\0' } : undefined))
+
+  expect(await lookup('git-language').find($, NOW)).toBeNull()
 })
 
 test('branches, biggest commit, depth, TODO notes and the last commit', async () => {
@@ -298,7 +311,7 @@ test('reviews this week and contributions in a year, from 3 and from 100', async
       return { stdout: JSON.stringify({ data: { viewer: { contributionsCollection: { contributionCalendar: { totalContributions: 940 } } } } }) }
   })
 
-  expect(await lookup('gh-reviews').find($, NOW)).toBe('You reviewed 5 pull requests this week')
+  expect(await lookup('gh-reviews').find($, NOW)).toBe('You gave 5 code reviews this week')
   expect(await lookup('gh-contributions').find($, NOW)).toBe('940 GitHub contributions in a year')
   expect(calls[0]?.argv.join(' ')).toContain(new Date(NOW - 7 * 86_400_000).toISOString())
 })

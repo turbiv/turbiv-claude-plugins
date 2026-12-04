@@ -145,7 +145,10 @@ const mainLanguage = (tree: string): string | null => {
   const total = [...sizes.values()].reduce((a, b) => a + b, 0)
   const [top] = [...sizes.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
 
-  return top === undefined || total === 0 ? null : `Mostly ${top[0]}: ${Math.round((top[1] / total) * 100)}% of the code`
+  // "Mostly" needs half of the code, by the exact ratio: 49.6% is not 50%.
+  if (top === undefined || total === 0 || top[1] * 2 < total) return null
+
+  return `Mostly ${top[0]}: ${Math.round((top[1] / total) * 100)}% of the code`
 }
 
 // ---- the facts that come from git ----
@@ -264,7 +267,7 @@ const mergedHere: Source = async run => {
   return atLeast(n, 10, c => `${num(c)} pull requests merged here`)
 }
 
-const reviewed: Source = async (run, now) => {
+const gaveReviews: Source = async (run, now) => {
   const query = 'query($from:DateTime!){viewer{contributionsCollection(from:$from){totalPullRequestReviewContributions}}}'
   const from = new Date(now - 7 * DAY_MS).toISOString()
   const n = await countAt(
@@ -273,7 +276,7 @@ const reviewed: Source = async (run, now) => {
     'viewer', 'contributionsCollection', 'totalPullRequestReviewContributions',
   )
 
-  return atLeast(n, 3, c => `You reviewed ${num(c)} pull requests this week`)
+  return atLeast(n, 3, c => `You gave ${num(c)} code reviews this week`)
 }
 
 const contributions: Source = async run => {
@@ -341,7 +344,7 @@ const SPECS: readonly Spec[] = [
   { id: 'gh-checks', kind: 'needs', tier: 'gh', project: true, source: checksFailed },
   { id: 'gh-approved', kind: 'needs', tier: 'gh', project: true, source: approved },
   { id: 'gh-merged', kind: 'mine', tier: 'gh', project: true, source: mergedHere },
-  { id: 'gh-reviews', kind: 'mine', tier: 'gh', source: reviewed },
+  { id: 'gh-reviews', kind: 'mine', tier: 'gh', source: gaveReviews },
   { id: 'gh-contributions', kind: 'mine', tier: 'gh', source: contributions },
 ]
 

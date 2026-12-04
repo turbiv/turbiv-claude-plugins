@@ -179,7 +179,7 @@ Numbers are examples.
 | Checks failed on your pull request | GitHub | only while failed |
 | Your pull request was approved | GitHub | only for a new approval |
 | 148 pull requests merged here | gh, merged pull requests | from 10 |
-| You reviewed 5 pull requests this week | gh, your reviews by date | from 3 |
+| You gave 5 code reviews this week | gh, your reviews by date | from 3 |
 | 940 GitHub contributions in a year | gh, your contribution calendar | from 100 |
 
 ### Clock, date and trivia (55)

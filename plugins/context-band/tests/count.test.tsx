@@ -99,7 +99,7 @@ const submit = ($: any, text: string, kind = 'composer') => $.prompt.submit({ te
 
 // The plugin saves behind its hooks: let what it has queued run.
 const settle = async () => {
-  for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 0))
+  for (let i = 0; i < 500; i++) await Promise.resolve()
 }
 
 // Set by each boot: the store of the test that runs.

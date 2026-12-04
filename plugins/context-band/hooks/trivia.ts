@@ -65,13 +65,16 @@ const phaseAngle = (at: number): number => {
 
 export const moonLit = (at: number): number => Math.round(((1 + Math.cos(phaseAngle(at) * RAD)) / 2) * 100)
 
-// The full moon falls within half a day of local noon: the moon moves 12.2
-// degrees of phase a day.
+// The phase angle falls through 0 (full) once a lunation: the day whose
+// midnights have it on either side holds the full moon, so each full moon
+// shows on exactly one local day.
 const isFullMoonDay = (now: number): boolean => {
   const d = new Date(now)
-  const angle = phaseAngle(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime())
+  const from = phaseAngle(new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime())
+  const to = phaseAngle(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime())
 
-  return Math.min(angle, 360 - angle) <= 6.1
+  // The angle shrinks by about 12 degrees a day, so a jump up is the wrap.
+  return to > from + 180
 }
 
 // ---- the March equinox ----

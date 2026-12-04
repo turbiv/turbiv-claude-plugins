@@ -299,7 +299,11 @@ const todaysFacts = (ledger: Ledger, now: number, day: Day): Fact[] => {
       id: 'lines',
       floor: 100,
       value: changed,
-      text: () => `+${num(n('added'))} −${num(n('removed'))}`,
+      // Only the sides above 0: "+150 −0" would print a 0.
+      text: () =>
+        [n('added') > 0 ? `+${num(n('added'))}` : '', n('removed') > 0 ? `−${num(n('removed'))}` : '']
+          .filter(Boolean)
+          .join(' '),
     },
     { id: 'longest-turn', floor: 10, value: top('turnMs'), text: v => `Longest turn today: ${span(v)}` },
     { id: 'prompts', floor: 15, value: n('prompts'), text: v => `You sent ${num(v)} prompts today` },

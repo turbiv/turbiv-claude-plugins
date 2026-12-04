@@ -138,6 +138,16 @@ test('days in a row and the work of today read with real numbers', () => {
   expect(texts['peak-sessions']).toBe("Today's peak: 4 sessions at once")
 })
 
+test('lines changed show only the sides above 0', () => {
+  const text = (added: number, removed: number) =>
+    find(countedFacts(withToday({ sums: { added, removed } }), NOW, 's'), 'lines')?.text
+
+  expect(text(150, 0)).toBe('+150')
+  expect(text(0, 150)).toBe('\u2212150')
+  expect(text(60, 40)).toBe('+60 \u221240')
+  expect(text(99, 0)).toBeUndefined()
+})
+
 test('a long file name is cut, not the end of the fact', () => {
   const name = `${'x'.repeat(60)}.tsx`
   const l = withToday({ names: { files: { [name]: 17 } } })
@@ -333,4 +343,27 @@ test('the weekend and Friday', () => {
   expect(triviaFacts(at(2026, 12, 4, 19)).find(f => f.id === 'weekend')?.text).toBe('The weekend starts in 5 hours')
   expect(triviaFacts(at(2026, 12, 4, 23, 30)).find(f => f.id === 'weekend')?.text).toBe('The weekend starts in 1 hour')
   expect(idsAt(at(2026, 12, 3, 19))).not.toContain('weekend')
+})
+
+test('each full moon shows on one local day', () => {
+  const days: number[] = []
+
+  for (let d = new Date(2027, 0, 1, 12); d.getFullYear() < 2029; d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 12)) {
+    if (idsAt(d.getTime()).includes('full-moon')) days.push(Math.round(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000))
+  }
+
+  expect(days.length === 24 || days.length === 25).toBe(true)
+
+  for (let i = 1; i < days.length; i++) {
+    const gap = (days[i] ?? 0) - (days[i - 1] ?? 0)
+
+    expect(gap === 29 || gap === 30).toBe(true)
+  }
+
+  // Full moons of 22 January and 22 March 2027, on the local date of the instant.
+  for (const full of [Date.UTC(2027, 0, 22, 12, 17), Date.UTC(2027, 2, 22, 10, 44)]) {
+    expect(idsAt(full)).toContain('full-moon')
+    expect(idsAt(full - 86_400_000)).not.toContain('full-moon')
+    expect(idsAt(full + 86_400_000)).not.toContain('full-moon')
+  }
 })

@@ -1,15 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Timer } from 'claude-code'
 
+import { noteBeat } from './count'
 import { countedFacts, triviaFacts } from './facts'
 import type { Kind } from './facts'
 import { LOOKUPS, findFact, resetLookups } from './lookups'
 import { changeLedger, dayOf, readLedger } from './tally'
 
 // Which fact shows, and when. Every FACT_MS a new one takes the song's place in
-// the band, unless a song is playing: then nothing advances and nothing is
-// looked up. The kinds take turns as the design says (./facts.ts); `order` is
-// the pure part, which only ranks the ids, and the timer tries them best first.
+// the band, unless a song is playing: then there is no fact, nothing advances
+// and nothing is looked up. The kinds take turns as the design says
+// (./facts.ts); `order` is the pure part, which only ranks the ids, and the
+// timer tries them best first.
 //
 // Written here, read by ./register.tsx, which declares the same atoms.
 const fact = atom({ plugin: 'context-band', key: 'fact' } as const, null)
@@ -23,6 +25,7 @@ const LOOKUP_WAIT_MS = 2_000
 const MINUTE_MS = 60_000
 const NEEDS_EVERY = 3
 const NEEDS_GAP_MS = 10 * MINUTE_MS
+const MINE_GAP_MS = 10 * MINUTE_MS
 const SPECIAL_GAP_MS = 15 * MINUTE_MS
 const NEWS_GAP_MS = 24 * 60 * MINUTE_MS
 const MINE_SHARE = 2 / 3
@@ -72,25 +75,21 @@ const rounded = (ids: string[], turn: Turn, random: () => number): string[] => {
     if (round.size >= all.size) round = new Set()
   }
 
-  const ranked = [
+  return [
     ...shuffled(ids.filter(id => !round.has(id)), random),
     ...shuffled(ids.filter(id => round.has(id)), random),
   ]
-  const last = turn.shown.at(-1)?.id
-
-  // The fact that showed last is tried last: never twice in a row, even when
-  // facts with nothing to say are passed over before the next one is found.
-  return last !== undefined && ranked.length > 1 && ranked.includes(last)
-    ? [...ranked.filter(id => id !== last), last]
-    : ranked
 }
 
 // The ids of the pool, best first: the first that gives a text is shown.
-// 1. News (a record, a milestone, a special minute) takes the next turn, once;
+// 1. Every third turn, what needs the user, each fact at most every 10 minutes.
+// 2. News (a record, a milestone, a special minute) takes the next turn, once;
 //    special minutes at least 15 minutes apart.
-// 2. Every third turn, what needs the user, each fact at most every 10 minutes.
 // 3. Otherwise about two in three turns go to the user's own numbers, the rest
-//    to trivia; each falls back on the other.
+//    to trivia; each falls back on the other. An own number that had its turn in
+//    the last 10 minutes goes behind trivia: with only a few of them, the same
+//    ones would fill the band.
+// The fact that showed last is left out: never twice in a row.
 export const order = (pool: Entry[], turn: Turn, now: number, random: () => number): string[] => {
   const ids = (kind: Kind): string[] => pool.filter(f => f.kind === kind).map(f => f.id)
   const lastShown = (id: string): number =>
@@ -104,16 +103,18 @@ export const order = (pool: Entry[], turn: Turn, now: number, random: () => numb
     turn.count % NEEDS_EVERY === NEEDS_EVERY - 1
       ? ids('needs').filter(id => now - lastShown(id) >= NEEDS_GAP_MS)
       : []
-  const minePart = rounded(ids('mine'), turn, random)
-  const triviaPart = rounded(ids('trivia'), turn, random)
+  const recent = new Set([...turn.passed, ...turn.shown].filter(s => now - s.at < MINE_GAP_MS).map(s => s.id))
+  const mine = rounded(ids('mine'), turn, random)
+  const due = mine.filter(id => !recent.has(id))
+  const trivia = rounded(ids('trivia'), turn, random)
+  const last = turn.shown.at(-1)?.id
 
   return [
-    ...shuffled(news, random),
     ...shuffled(needs, random),
-    ...(minePart.length > 0 && random() < MINE_SHARE
-      ? [...minePart, ...triviaPart]
-      : [...triviaPart, ...minePart]),
-  ]
+    ...shuffled(news, random),
+    ...(random() < MINE_SHARE ? [...due, ...trivia] : [...trivia, ...due]),
+    ...mine.filter(id => recent.has(id)),
+  ].filter(id => id !== last)
 }
 
 // ---- asking ----
@@ -124,8 +125,9 @@ const pending = new Map<string, Promise<string | null>>()
 // How to start a lookup: the id's own closure over `$` and the time.
 export type Start = () => Promise<string | null>
 
-async function ask($: EngineInterface, id: string, start: Start): Promise<string | null> {
-  if (pending.has(id)) return null
+// undefined: no answer yet.
+async function ask($: EngineInterface, id: string, start: Start): Promise<string | null | undefined> {
+  if (pending.has(id)) return undefined
 
   const run = start().catch(() => null)
 
@@ -133,7 +135,7 @@ async function ask($: EngineInterface, id: string, start: Start): Promise<string
   void run.then(() => pending.delete(id))
 
   return new Promise(resolve => {
-    const timer = $.clock.after(LOOKUP_WAIT_MS, () => resolve(null))
+    const timer = $.clock.after(LOOKUP_WAIT_MS, () => resolve(undefined))
 
     void run.then(text => {
       timer.cancel()
@@ -143,7 +145,7 @@ async function ask($: EngineInterface, id: string, start: Start): Promise<string
 }
 
 // The first id that gives a text. A lookup that gives none, or is too slow, is
-// skipped in favour of the next id.
+// skipped in favour of the next id; only the one that gives none had its turn.
 export async function firstText(
   $: EngineInterface,
   ids: string[],
@@ -156,9 +158,9 @@ export async function firstText(
     const start = lookups.get(id)
     const text = known ?? (start === undefined ? null : await ask($, id, start))
 
-    if (text !== null && text !== '') return { id, text }
+    if (text) return { id, text }
 
-    if (start !== undefined) passed.push(id)
+    if (start !== undefined && text !== undefined) passed.push(id)
   }
 
   return null
@@ -169,36 +171,51 @@ export async function firstText(
 let turn: Turn = { count: 0, shown: [], passed: [] }
 let timer: Timer | undefined
 let isBusy = false
-let session: string | undefined
 
-async function sessionId($: EngineInterface): Promise<string> {
-  session ??= await $.session.id().catch(() => 'session')
+const RECORD = 'record-'
+const MILESTONE = 'milestone-'
 
-  return session
-}
-
-// A record shown as news is not news in any other session that day.
+// A record shown as news is not news in any other session that day, nor a
+// milestone ever again.
 async function announce($: EngineInterface, id: string, now: number): Promise<void> {
-  const key = id.slice('record-'.length)
-
   await changeLedger($, ledger => {
+    if (id.startsWith(MILESTONE)) {
+      const key = id.slice(MILESTONE.length)
+
+      return { ...ledger, milestones: { ...ledger.milestones, [key]: ledger.total[key] ?? 0 } }
+    }
+
+    const key = id.slice(RECORD.length)
     const best = ledger.best[key]
 
     return best === undefined ? ledger : { ...ledger, best: { ...ledger.best, [key]: { ...best, announced: dayOf(now) } } }
   })
 }
 
-async function tick($: EngineInterface): Promise<void> {
+// Whether a song has the place. The fact it took it from goes: what was true
+// before the song need not be true after it.
+async function isSongOn($: EngineInterface): Promise<boolean> {
+  if ((await read($, track))?.isPlaying !== true) return false
+  if ((await read($, fact)) !== null) await update($, fact, () => null)
+
+  return true
+}
+
+// The next fact. One that is not due only fills an empty place.
+async function tick($: EngineInterface, isDue: boolean): Promise<void> {
   if (isBusy) return
 
   isBusy = true
 
   try {
-    if ((await read($, track))?.isPlaying === true) return
+    if (await isSongOn($)) return
+    if (!isDue && (await read($, fact)) !== null) return
 
     const now = await $.clock.now()
     const ledger = await readLedger($)
-    const facts = [...triviaFacts(now), ...(ledger === null ? [] : countedFacts(ledger, now, await sessionId($)))]
+    // Asked for each time: /clear and /resume go on under another id.
+    const session = await $.session.id().catch(() => 'session')
+    const facts = [...triviaFacts(now), ...(ledger === null ? [] : countedFacts(ledger, now, session))]
     const lookups = new Map<string, Start>(LOOKUPS.map(l => [l.id, () => findFact($, l.id, now)]))
     const pool = [...facts, ...LOOKUPS].map(({ id, kind }) => ({ id, kind }))
     const passed: string[] = []
@@ -213,14 +230,15 @@ async function tick($: EngineInterface): Promise<void> {
     turn.count += 1
     turn.passed = [...turn.passed, ...passed.map(id => ({ id, at: now }))].slice(-KEPT)
 
-    if (found === null) return
+    // A song may have begun during a slow lookup.
+    if (found === null || (await isSongOn($))) return
 
     turn.shown = [...turn.shown, { id: found.id, at: now }].slice(-KEPT)
     await update($, fact, () => found.text)
 
-    if (found.id.startsWith('record-') && pool.some(f => f.id === found.id && f.kind === 'now')) {
-      await announce($, found.id, now)
-    }
+    const isNews = pool.some(f => f.id === found.id && f.kind === 'now')
+
+    if (isNews && (found.id.startsWith(RECORD) || found.id.startsWith(MILESTONE))) await announce($, found.id, now)
   } catch {
     // The fact is a nicety: nothing here may reach the session.
   } finally {
@@ -233,7 +251,6 @@ export async function resetFacts($: EngineInterface): Promise<void> {
   timer?.cancel()
   timer = undefined
   turn = { count: 0, shown: [], passed: [] }
-  session = undefined
   pending.clear()
   resetLookups()
   await update($, fact, () => null)
@@ -244,6 +261,15 @@ export async function resetFacts($: EngineInterface): Promise<void> {
 export function startFacts($: EngineInterface, ready: Promise<void> = Promise.resolve()): void {
   if (timer !== undefined) return
 
-  timer = $.clock.every(FACT_MS, () => void tick($))
-  void ready.then(() => tick($))
+  timer = $.clock.every(FACT_MS, () => {
+    noteBeat()
+    void tick($, true)
+  })
+  void ready.then(() => tick($, false))
+}
+
+// Spotify was asked: a song that began clears the fact, and one that stopped
+// makes room for a new one at once.
+export async function followSong($: EngineInterface): Promise<void> {
+  if (timer !== undefined) await tick($, false)
 }

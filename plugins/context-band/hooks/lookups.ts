@@ -251,9 +251,10 @@ const gql = (query: string, ...fields: string[]): string[] => [
 const countAt = async (run: Run, args: string[], ...path: string[]): Promise<number> =>
   Number(field(json(await run.gh(args)), 'data', ...path))
 
+// Reviews asked of the user in person: a team's are anybody's, a draft's can wait.
 const needYou: Source = async run => {
-  const query =
-    'query { search(query: "is:pr is:open archived:false review-requested:@me", type: ISSUE, first: 1) { issueCount } }'
+  const search = 'is:pr is:open archived:false draft:false user-review-requested:@me'
+  const query = `query { search(query: "${search}", type: ISSUE, first: 1) { issueCount } }`
   const n = await countAt(run, gql(query), 'search', 'issueCount')
 
   return n >= 1 ? `${plural(n, 'pull request', 'pull requests')} ${n === 1 ? 'needs' : 'need'} you` : null

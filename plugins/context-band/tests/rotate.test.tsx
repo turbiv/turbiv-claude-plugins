@@ -50,7 +50,7 @@ const play = (
 }
 
 test('what needs the user shows once in ten minutes, and about two in three of the rest are the own numbers', () => {
-  const pool = [...make('needs', 1), ...make('mine', 10), ...make('trivia', 10)]
+  const pool = [...make('needs', 1), ...make('mine', 25), ...make('trivia', 10)]
   const shown = play(pool, 30)
   const rest = shown.filter(id => !id.startsWith('needs'))
 
@@ -78,6 +78,40 @@ test('facts with nothing to say have had their turn: nothing repeats before the 
   }
 
   for (let i = 1; i < shown.length; i++) expect(shown[i]).not.toBe(shown[i - 1])
+})
+
+// An hour of turns over the real trivia and a few numbers of the user's own.
+for (const own of [['streak'], ['git-lines', 'git-language', 'git-last', 'git-deepest']]) {
+  test(`with ${own.length} of the user's own numbers, none fills the band`, () => {
+    const pool = [
+      ...triviaFacts(NOW).map(({ id, kind }) => ({ id, kind })),
+      ...own.map(id => ({ id, kind: 'mine' as const })),
+    ]
+
+    for (let seed = 1; seed <= 20; seed++) {
+      const shown = play(pool, 180, seeded(seed))
+
+      expect(shown).toHaveLength(180)
+
+      for (const id of own) {
+        const times = shown.filter(s => s === id).length
+
+        expect(times).toBeGreaterThanOrEqual(4)
+        expect(times).toBeLessThanOrEqual(6)
+      }
+
+      for (let i = 1; i < shown.length; i++) expect(shown[i]).not.toBe(shown[i - 1])
+    }
+  })
+}
+
+test('a lookup with nothing to say is not asked again for ten minutes while trivia has something', () => {
+  const pool = [...make('trivia', 5), ...make('mine', 1)]
+  const turn: Turn = { count: 0, shown: [], passed: [{ id: 'mine-0', at: NOW }] }
+
+  for (let seed = 1; seed <= 20; seed++) expect(order(pool, turn, NOW + 9 * MIN, seeded(seed)).at(-1)).toBe('mine-0')
+
+  expect(order(pool, turn, NOW + 10 * MIN, () => 0)[0]).toBe('mine-0')
 })
 
 test('what needs the user shows again once ten minutes have passed', () => {
@@ -113,9 +147,25 @@ test('news is first in the next turn, once', () => {
   expect(order(pool, turn, NOW + FACT_MS, seeded(1))).not.toContain('record-streak')
 })
 
+test('what needs the user goes ahead of news when both are due', () => {
+  const pool = [...make('trivia', 5), ...make('needs', 1), { id: 'record-streak', kind: 'now' as const }]
+
+  expect(order(pool, { count: 2, shown: [], passed: [] }, NOW, seeded(1)).slice(0, 2)).toEqual(['needs-0', 'record-streak'])
+  expect(order(pool, { count: 3, shown: [], passed: [] }, NOW, seeded(1))[0]).toBe('record-streak')
+})
+
+test('the fact that showed last is not tried, whatever its kind', () => {
+  const pool = [...make('trivia', 3), ...make('needs', 1)]
+  const turn: Turn = { count: 2, shown: [{ id: 'needs-0', at: NOW }], passed: [] }
+
+  // Eleven minutes of music: the fact is due again, and was the last to show.
+  expect(order(pool, turn, NOW + 11 * MIN, seeded(1))).not.toContain('needs-0')
+})
+
 test('facts of the minute come at least fifteen minutes apart', () => {
   const pool = [...make('trivia', 5), { id: 'minute-1234', kind: 'now' as const }]
-  const turn: Turn = { count: 0, shown: [{ id: 'minute-1234', at: NOW }], passed: [] }
+  const shown = [{ id: 'minute-1234', at: NOW }, { id: 'trivia-0', at: NOW + FACT_MS }]
+  const turn: Turn = { count: 0, shown, passed: [] }
 
   expect(order(pool, turn, NOW + 5 * MIN, seeded(1))).not.toContain('minute-1234')
   expect(order(pool, turn, NOW + 14 * MIN, seeded(1))).not.toContain('minute-1234')
@@ -134,9 +184,11 @@ test('a lookup that gives null is skipped in favour of the next id, in the same 
   ]
   const $ = { clock: { after: () => ({ cancel: () => {} }) } } as never
   const lookups = new Map([start('git-a', null), start('git-b', 'Three branches here')])
-  const found = await firstText($, ['git-a', 'trivia-x', 'git-b'], new Map([['trivia-x', 'A fact']]), lookups)
+  const passed: string[] = []
+  const found = await firstText($, ['git-a', 'trivia-x', 'git-b'], new Map([['trivia-x', 'A fact']]), lookups, passed)
 
   expect(found).toEqual({ id: 'trivia-x', text: 'A fact' })
+  expect(passed).toEqual(['git-a'])
   expect(asked).toEqual(['git-a'])
 
   const second = await firstText($, ['git-a', 'git-b'], new Map(), lookups)
@@ -166,11 +218,14 @@ test('a lookup that is slow loses its turn, keeps running, and is not started tw
   } as never
   const lookups = new Map([['gh-slow', slow]])
   const texts = new Map([['trivia-x', 'A fact']])
-  const first = firstText($, ['gh-slow', 'trivia-x'], texts, lookups)
+  const passed: string[] = []
+  const first = firstText($, ['gh-slow', 'trivia-x'], texts, lookups, passed)
 
   fire()
 
   expect(await first).toEqual({ id: 'trivia-x', text: 'A fact' })
+  // It has said nothing yet: it is asked again in the next turn.
+  expect(passed).toEqual([])
 
   // Still running: the next turn does not start it again.
   expect(await firstText($, ['gh-slow', 'trivia-x'], texts, lookups)).toEqual({ id: 'trivia-x', text: 'A fact' })
@@ -210,9 +265,14 @@ const TRIVIA = triviaFacts(NOW).map(f => f.text)
 
 // Boots a session whose Spotify answers `spotify` ('' for none), and returns
 // the clock and the commands run.
-const boot = async ($: any, on: any, { spotify, surfaces }: { spotify: string; surfaces: string[] }) => {
-  const clock = mock.clock(on, { now: NOW })
+const boot = async (
+  $: any,
+  on: any,
+  { spotify, surfaces, now = NOW }: { spotify: string; surfaces: string[]; now?: number },
+) => {
+  const clock = mock.clock(on, { now })
   const commands: string[][] = []
+  const player = { says: spotify }
 
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
@@ -229,13 +289,13 @@ const boot = async ($: any, on: any, { spotify, surfaces }: { spotify: string; s
     commands.push([...e.argv])
 
     return e.argv[0] === 'osascript'
-      ? { value: { exitCode: 0, stdout: spotify, stderr: '', isStdoutTruncated: false } }
+      ? { value: { exitCode: 0, stdout: player.says, stderr: '', isStdoutTruncated: false } }
       : { value: { exitCode: 128, stdout: '', stderr: '', isStdoutTruncated: false } }
   })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await clock.settle()
 
-  return { clock, commands }
+  return { clock, commands, player }
 }
 
 const bandText = async ($: any) => {
@@ -284,6 +344,39 @@ test('with no Spotify the fact shows, and the next one comes 20 seconds later', 
   expect(seen.size).toBeGreaterThan(1)
 })
 
+test('when a song stops a new fact shows at once, not the one from before it', async ($, on) => {
+  const { clock, player } = await boot($, on, {
+    spotify: '',
+    surfaces: ['desktop'],
+    now: new Date(2026, 11, 4, 12, 34).getTime(),
+  })
+
+  expect(await bandText($)).toContain('12:34, all in a row')
+
+  player.says = 'playing\tBlue Monday\tNew Order'
+  await clock.advance(2 * 60 * MIN)
+  expect(await bandText($)).toContain('Blue Monday')
+
+  // Spotify is asked every 5 seconds: nothing waits for the next fact's turn.
+  player.says = 'paused\tBlue Monday\tNew Order'
+  await clock.advance(5_000)
+
+  const text = await bandText($)
+
+  expect(text).not.toContain('12:34')
+  expect(triviaFacts(clock.now()).some(f => text.includes(f.text))).toBe(true)
+})
+
+test('a fact stays for its 20 seconds, however often Spotify is asked', async ($, on) => {
+  const { clock } = await boot($, on, { spotify: '', surfaces: ['desktop'] })
+  const first = await bandText($)
+
+  await clock.advance(15_000)
+  expect(await bandText($)).toBe(first)
+  await clock.advance(5_000)
+  expect(await bandText($)).not.toBe(first)
+})
+
 test('a terminal session shows neither, and starts no timer', async ($, on) => {
   const { clock, commands } = await boot($, on, { spotify: 'paused\tBlue Monday\tNew Order', surfaces: ['terminal'] })
 
@@ -321,15 +414,10 @@ const memoryStore = (on: any, entries: Record<string, unknown>) => {
   return held
 }
 
-test('a record shown as news is saved as announced today, and is news no more, here or in a new session', async ($, on) => {
+// A session in an app over a saved record.
+const bootOver = async ($: any, on: any, saved: Ledger) => {
   const clock = mock.clock(on, { now: NOW })
-  const ledger = {
-    ...freshLedger(NOW - 10 * 86_400_000),
-    best: { editLines: { value: 40, at: NOW - MIN, announced: '' } },
-  }
-  const held = memoryStore(on, { facts: ledger })
-  const kindOfRecord = () =>
-    countedFacts(held.get('facts')?.value as Ledger, NOW, 'me').find(f => f.id === 'record-editLines')?.kind
+  const held = memoryStore(on, { facts: saved })
 
   on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
   on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
@@ -342,25 +430,49 @@ test('a record shown as news is saved as announced today, and is news no more, h
   on('fs.list', () => ({ value: [] }))
   on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
 
-  expect(kindOfRecord()).toBe('now')
+  const start = async () => {
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await clock.settle()
+  }
 
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await clock.settle()
+  return { clock, start, ledger: () => held.get('facts')?.value as Ledger }
+}
+
+test('a record shown as news is saved as announced today, and is news no more, here or in a new session', async ($, on) => {
+  const { clock, start, ledger } = await bootOver($, on, {
+    ...freshLedger(NOW - 10 * 86_400_000),
+    best: { editLines: { value: 40, at: NOW - MIN, announced: '' } },
+  })
+  const kindOfRecord = () => countedFacts(ledger(), NOW, 'me').find(f => f.id === 'record-editLines')?.kind
+
+  expect(kindOfRecord()).toBe('now')
+  await start()
 
   // The record took the first turn, and today is saved as its day.
   expect(await bandText($)).toContain('Biggest single edit yet: 40 lines')
-  expect((held.get('facts')?.value as Ledger).best.editLines?.announced).toBe(dayOf(NOW))
+  expect(ledger().best.editLines?.announced).toBe(dayOf(NOW))
   expect(kindOfRecord()).toBe('mine')
 
   // This session: it does not come back as news.
-  const version = held.get('facts')?.version
-
   await clock.advance(FACT_MS)
-  expect((held.get('facts')?.value as Ledger).best.editLines?.announced).toBe(dayOf(NOW))
+  expect(ledger().best.editLines?.announced).toBe(dayOf(NOW))
 
   // A new session: nothing announces it again.
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await clock.settle()
+  await start()
   expect(kindOfRecord()).toBe('mine')
-  expect(held.get('facts')?.version).toBeGreaterThanOrEqual(version ?? 0)
+})
+
+test('a milestone is announced once on this computer', async ($, on) => {
+  const { start, ledger } = await bootOver($, on, {
+    ...freshLedger(NOW - 10 * 86_400_000),
+    total: { prompts: 100 },
+    days: [{ date: dayOf(NOW), minutes: '', sums: { prompts: 4 }, tops: {}, names: {} }],
+  })
+
+  await start()
+  expect(await bandText($)).toContain('Prompt 100 since the crab came')
+  expect(ledger().milestones).toEqual({ prompts: 100 })
+
+  await start()
+  expect(await bandText($)).not.toContain('Prompt 100')
 })

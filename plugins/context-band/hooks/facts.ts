@@ -288,7 +288,10 @@ const todaysFacts = (ledger: Ledger, now: number, day: Day): Fact[] => {
   const n = (key: string): number => sums[key] ?? 0
   const top = (key: string): number => Math.floor((tops[key] ?? 0) / MINUTE_MS)
   const changed = n('added') + n('removed')
-  const tool = topName(day.names.tools)
+  // A tool of an MCP server has a name nobody reads: it is passed over.
+  const tool = topName(
+    Object.fromEntries(Object.entries(day.names.tools ?? {}).filter(([name]) => !name.startsWith('mcp__'))),
+  )
   const file = topName(day.names.files)
   const run = streaks(ledger.used, now)
 
@@ -308,7 +311,8 @@ const todaysFacts = (ledger: Ledger, now: number, day: Day): Fact[] => {
     { id: 'longest-turn', floor: 10, value: top('turnMs'), text: v => `Longest turn today: ${span(v)}` },
     { id: 'prompts', floor: 15, value: n('prompts'), text: v => `You sent ${num(v)} prompts today` },
     { id: 'subagents', floor: 3, value: n('subagents'), text: v => `${num(v)} subagents helped today` },
-    { id: 'best-streak', floor: 2, value: run.best, text: v => `Best recent streak: ${num(v)} days` },
+    // The same number twice says nothing: only a longer one than the one that runs.
+    { id: 'best-streak', floor: 2, value: run.best > run.current ? run.best : 0, text: v => `Best recent streak: ${num(v)} days` },
     { id: 'reads', floor: 50, value: n('reads'), text: v => `Claude opened files ${num(v)} times today` },
     { id: 'created', floor: 5, value: n('created'), text: v => `Claude created ${num(v)} new files today` },
     { id: 'first-option', floor: 3, value: n('firstOption'), text: v => `You took Claude's first option ${num(v)} times` },
@@ -357,17 +361,25 @@ const NOVEL_TOKENS = 100_000
 const waitingElsewhere = (ledger: Ledger, now: number, session: string): number =>
   Object.entries(ledger.live).filter(([id, l]) => id !== session && l.waiting && now - l.seen <= LIVE_MS).length
 
-const milestones = (ledger: Ledger): Fact[] => {
+const MILESTONES: Record<string, (n: string) => string> = {
+  prompts: n => `Prompt ${n} since the crab came`,
+  thanks: n => `Thank-you number ${n} since the crab came`,
+}
+
+const milestones = (ledger: Ledger, day: Day): Fact[] => {
   const out: Fact[] = []
-  const prompts = ledger.total.prompts ?? 0
-  const thanks = ledger.total.thanks ?? 0
   const sessions = ledger.total.sessions ?? 0
   const next = nextRound(sessions)
 
-  // The totals count from install, and the text says so.
-  if (isRound(prompts)) out.push({ id: 'milestone-prompts', kind: 'now', text: `Prompt ${num(prompts)} since the crab came` })
+  // The totals count from install, and the text says so. A total can stay at a
+  // round number for days: it is news on the day it got there, once.
+  for (const [key, text] of Object.entries(MILESTONES)) {
+    const total = ledger.total[key] ?? 0
 
-  if (isRound(thanks)) out.push({ id: 'milestone-thanks', kind: 'now', text: `Thank-you number ${num(thanks)} since the crab came` })
+    if (isRound(total) && (day.sums[key] ?? 0) > 0 && total > (ledger.milestones[key] ?? 0)) {
+      out.push({ id: `milestone-${key}`, kind: 'now', text: text(num(total)) })
+    }
+  }
 
   if (next !== undefined && next - sessions <= 3) {
     const left = next - sessions
@@ -406,7 +418,7 @@ export const countedFacts = (ledger: Ledger, now: number, session: string): Fact
     out.push({ id: 'novel', kind: 'mine', text: "Claude wrote a novel's worth this week" })
   }
 
-  out.push(...todaysFacts(ledger, now, day), ...comparisons(ledger, now, day), ...milestones(ledger), ...recordFacts(ledger, now))
+  out.push(...todaysFacts(ledger, now, day), ...comparisons(ledger, now, day), ...milestones(ledger, day), ...recordFacts(ledger, now))
 
   return out.map(f => ({ ...f, text: clip(f.text) }))
 }

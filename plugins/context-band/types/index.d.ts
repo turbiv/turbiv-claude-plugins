@@ -49,6 +49,8 @@ declare module 'claude-code' {
       pace: Pace
       awake: boolean
       fact: string | null
+      // The session last added to "sessions today", by its id.
+      countedSession: string | null
     }
   }
 }

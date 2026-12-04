@@ -1,3 +1,4 @@
+import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
 import { EMPTY, changeLedger, firstFill, mergeDelta } from './tally'
@@ -11,7 +12,11 @@ import type { Delta, Ledger } from './tally'
 // stops waiting, never in between.
 //
 // The calls come from the hooks ./activity.ts and ./pace.ts already have (a
-// module hooks an event once); `session.state` is hooked here.
+// module hooks an event once); `session.state` and `session.end` are hooked here.
+
+// A session is counted once, whatever is reloaded while it runs: the host keeps
+// this, where the bookkeeping below starts over.
+const countedSession = atom({ plugin: 'context-band', key: 'countedSession' } as const, null)
 
 type Args = Record<string, unknown>
 type Span = { from: number; to: number }
@@ -20,11 +25,14 @@ const COUNTED_ORIGINS = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
 const MINUTE_MS = 60_000
 const AT_ONCE_MS = 5 * MINUTE_MS
 const LIVE_MS = 30 * MINUTE_MS
-const WAIT_KEPT_MS = 2 * 60 * MINUTE_MS
+const WAIT_KEPT_MS = 24 * 60 * MINUTE_MS
+// With no sign of life for this long, the computer slept.
+const SILENT_MS = 15 * MINUTE_MS
+// The same for the beat of a timer, which comes every 20 seconds.
+const MISSED_MS = 2 * MINUTE_MS
 
 // The bookkeeping below is the module's own: a reload starts it over.
 let isCounting = false
-let sessionId = 'session'
 let delta: Delta = EMPTY()
 let model = ''
 
@@ -35,8 +43,12 @@ let editFile = ''
 let editRun = 0
 let callTimes: number[] = []
 let sessionPrompts = 0
+let endedSession: string | null = null
 let waitingSince: number | null = null
 let waits: Span[] = []
+let lastSign: number | null = null
+let lastBeat: number | null = null
+let lastStream = 0
 const background = new Map<string, number>()
 
 // Everything that talks to the engine or the store runs here, one after the
@@ -57,8 +69,12 @@ const reset = (): void => {
   editRun = 0
   callTimes = []
   sessionPrompts = 0
+  endedSession = null
   waitingSince = null
   waits = []
+  lastSign = null
+  lastBeat = null
+  lastStream = 0
   background.clear()
 }
 
@@ -82,6 +98,67 @@ async function now($: EngineInterface): Promise<number> {
   } catch {
     return Date.now()
   }
+}
+
+async function idOf($: EngineInterface): Promise<string> {
+  try {
+    return await $.session.id()
+  } catch {
+    return 'session'
+  }
+}
+
+// ---- time the computer slept ----
+
+// The engine's clock, for the calls below that are given no `$`.
+let readClock = (): Promise<number> => Promise.resolve(Date.now())
+
+// A turn's length is wall-clock time, so closing the lid would count as hours
+// of work. Time in which nothing at all happened is taken out as a wait is. The
+// clock alone cannot tell sleep from a silent tool call; a timer can, as it
+// stands still in sleep. So where the band is drawn and its timer beats, a tool
+// call counts in full; in a terminal one that is silent for over 15 minutes
+// does not.
+const rest = (from: number | null, to: number, most: number): void => {
+  if (from !== null && to - from > most) waits.push({ from, to })
+}
+
+const sign = (at: number): void => {
+  rest(lastSign, at, SILENT_MS)
+  lastSign = at
+}
+
+const noteSign = (): void => {
+  if (!isCounting) return
+
+  const when = readClock()
+
+  enqueue(async () => sign(await when))
+}
+
+// The model writes: looked at once a minute, as it can be many times a second.
+export function noteStream(): void {
+  const at = Date.now()
+
+  if (at - lastStream < MINUTE_MS) return
+
+  lastStream = at
+  noteSign()
+}
+
+// The facts' own timer (./rotate.ts) went off: the computer is awake.
+export function noteBeat(): void {
+  if (!isCounting) return
+
+  const when = readClock()
+
+  enqueue(async () => {
+    const at = await when
+
+    rest(lastBeat, at, MISSED_MS)
+    lastBeat = at
+    lastSign = at
+  })
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -174,6 +251,7 @@ export function noteTool(call: {
 
     const { tool, args, result, isError, isSubagent } = call
 
+    noteSign()
     bump(delta.sums, 'tools')
     nameOf('tools', tool)
 
@@ -213,19 +291,11 @@ export async function startCounting($: EngineInterface, isPerson: boolean): Prom
   if (!isPerson || isCounting) return
 
   isCounting = true
-  bump(delta.sums, 'sessions')
+  readClock = () => now($)
 
   const when = now($)
 
-  enqueue(async () => {
-    try {
-      sessionId = await $.session.id()
-    } catch {
-      sessionId = 'session'
-    }
-
-    await firstFill($, await when)
-  })
+  enqueue(async () => firstFill($, await when))
 }
 
 const SPEECH = {
@@ -246,6 +316,9 @@ export async function notePrompt($: EngineInterface, text: string, origin: strin
     const hasThanks = SPEECH.thanks.test(text)
 
     enqueue(async () => {
+      const at = await when
+
+      sign(at)
       bump(delta.sums, 'prompts')
       bump(delta.sums, 'promptWords', words)
 
@@ -256,15 +329,17 @@ export async function notePrompt($: EngineInterface, text: string, origin: strin
       raise(delta.best, 'promptWords', words)
       raise(delta.best, 'questionsInPrompt', questions)
       raise(delta.best, 'promptsInSession', ++sessionPrompts)
-      delta.prompts.push({ at: await when })
+      delta.prompts.push({ at })
     })
   } catch {
     // Counting is a convenience.
   }
 }
 
+// A step of the main turn begins, with this model.
 export function noteModel(name: string): void {
   model = name
+  noteSign()
 }
 
 // Working time from `from` to `to`, without the spans spent waiting.
@@ -285,16 +360,43 @@ const withoutWaits = (from: number, to: number, spans: Span[]): Span[] => {
   return free
 }
 
+// The session is marked as counted before it is: a save that fails loses it, and
+// never counts it twice.
+async function isFirstSave($: EngineInterface, session: string): Promise<boolean> {
+  try {
+    if ((await read($, countedSession)) === session) return false
+
+    await update($, countedSession, () => session)
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+// What the session before this one in the same process left in the record
+// becomes this one's: they were not open at once, and it is no hop.
+const takeOver = (ledger: Ledger, ended: string, session: string): Ledger => ({
+  ...ledger,
+  live: Object.fromEntries(Object.entries(ledger.live).filter(([id]) => id !== ended)),
+  lastPrompt: ledger.lastPrompt?.session === ended ? { ...ledger.lastPrompt, session } : ledger.lastPrompt,
+})
+
 // The delta so far and the session's state into the record, merged into what
-// is there. Whatever the store refuses is lost.
-async function save($: EngineInterface, at: number, isWaiting: boolean): Promise<void> {
+// is there. Whatever the store refuses is lost. `/clear` and `/resume` go on
+// under another id with no session.start, so each save is told the id.
+async function save($: EngineInterface, at: number, session: string, isWaiting: boolean): Promise<void> {
+  if (await isFirstSave($, session)) bump(delta.sums, 'sessions')
+
   const mine = delta
+  const ended = endedSession === session ? null : endedSession
 
   delta = EMPTY()
 
-  const session = sessionId
+  if (ended !== null) endedSession = null
 
-  await changeLedger($, ledger => {
+  await changeLedger($, saved => {
+    const ledger = ended === null ? saved : takeOver(saved, ended, session)
     const live = Object.fromEntries(
       Object.entries({ ...ledger.live, [session]: { seen: at, waiting: isWaiting } }).filter(
         ([, l]) => at - l.seen <= LIVE_MS,
@@ -338,12 +440,16 @@ export async function noteTurnEnd(
     if (!isCounting) return
 
     const when = now($)
+    const id = idOf($)
     // Only counts leave this call: the text is not kept.
     const words = wordsOf(turn.answer)
     const isSorry = SPEECH.sorry.test(turn.answer)
 
     enqueue(async () => {
       const at = await when
+
+      sign(at)
+
       const busy = workedSpans(at - turn.durationMs, at, at)
       const worked = busy.reduce((sum, s) => sum + (s.to - s.from), 0)
 
@@ -376,7 +482,7 @@ export async function noteTurnEnd(
       // A wait that ended before this turn began is of no use to a later one.
       waits = waits.filter(w => w.to > at - WAIT_KEPT_MS)
 
-      await save($, at, waitingSince !== null)
+      await save($, at, await id, waitingSince !== null)
     })
   } catch {
     // Counting is a convenience.
@@ -391,11 +497,14 @@ export async function noteState($: EngineInterface, status: 'busy' | 'waiting' |
 
     const isWaiting = status === 'waiting'
     const when = now($)
+    const id = idOf($)
 
     enqueue(async () => {
-      if (isWaiting === (waitingSince !== null)) return
-
       const at = await when
+
+      sign(at)
+
+      if (isWaiting === (waitingSince !== null)) return
 
       if (isWaiting) {
         waitingSince = at
@@ -404,7 +513,7 @@ export async function noteState($: EngineInterface, status: 'busy' | 'waiting' |
         waitingSince = null
       }
 
-      await save($, at, isWaiting)
+      await save($, at, await id, isWaiting)
     })
   } catch {
     // Counting is a convenience.
@@ -433,13 +542,24 @@ export function noteBackgroundEnd(id: string): void {
 // A reload or a new session starts the counting over.
 export function resetCounting(): void {
   isCounting = false
-  sessionId = 'session'
   reset()
 }
 
 export function hookCount(on: On): void {
   on('session.state', async ($, e, next) => {
     void noteState($, e.status)
+
+    return next(e)
+  })
+
+  // Another chat follows in the same process: its prompts are counted from none.
+  on('session.end', async ($, e, next) => {
+    if (e.reason === 'clear' || e.reason === 'resume') {
+      enqueue(async () => {
+        sessionPrompts = 0
+        endedSession ??= e.sessionId
+      })
+    }
 
     return next(e)
   })

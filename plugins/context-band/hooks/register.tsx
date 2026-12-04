@@ -14,7 +14,7 @@ import { hookCount, resetCounting, startCounting } from './count'
 import { breakdown, clipLabel, hookActivity, resetActivity, runningItems } from './activity'
 import { CRAB_HEIGHT, CRAB_WIDTH, crabAlt, crabSvg, moodOf } from './crab'
 import { hookPace, loadBaselines, resetPace, startPace } from './pace'
-import { resetFacts, startFacts } from './rotate'
+import { followSong, resetFacts, startFacts } from './rotate'
 
 const meter = atom({ plugin: 'context-band', key: 'meter' } as const, null)
 const track = atom({ plugin: 'context-band', key: 'track' } as const, null)
@@ -267,6 +267,8 @@ const pollSpotify = async ($: EngineInterface): Promise<void> => {
   } finally {
     isPolling = false
   }
+
+  void followSong($)
 }
 
 // The band is for the apps, not the terminal: a terminal session keeps its
@@ -314,7 +316,8 @@ export const register: Register = on => {
     await resetAwake($)
     resetCounting()
     await resetFacts($)
-    await startCounting($, e.isInteractive || e.surface !== null)
+    // Not e.surface: an app can attach while the hooks before this one run.
+    await startCounting($, e.isInteractive || (await $.session.surfaces()).length > 0)
     await loadBaselines($)
     const usage = await $.session.usage()
     await detectBilling($, usage.cost?.usd ?? null)

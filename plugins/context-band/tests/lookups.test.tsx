@@ -271,6 +271,8 @@ test('pull requests that need you, in the singular too; none gives nothing', asy
   const { calls } = boot(graphql('review-requested', { search: { issueCount: 2 } }))
 
   expect(await lookup('gh-needs-you').find($, NOW)).toBe('2 pull requests need you')
+  // Asked of the user in person, not of a team, and ready for a review.
+  expect(calls[0]?.argv.join(' ')).toContain('draft:false user-review-requested:@me')
   expect(calls[0]?.env).toMatchObject({ GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' })
   expect(calls[0]?.timeoutMs).toBe(10_000)
   expect(lookup('gh-needs-you').kind).toBe('needs')

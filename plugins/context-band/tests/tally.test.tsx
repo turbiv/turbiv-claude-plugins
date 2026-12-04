@@ -323,6 +323,42 @@ test('a write the store refuses uses up one try, and the next goes on', async ()
   expect(tries).toBe(5)
 })
 
+test('a read the store refuses uses up one try too', async () => {
+  const { $, state } = engine()
+  const get = $.store.get
+  let refused = 0
+
+  $.store.get = async (...args: unknown[]) => {
+    if (refused++ < 2) throw new Error('the lock is busy')
+
+    return get(...args)
+  }
+  await changeLedger($, l => mergeDelta(l, delta({ sums: { prompts: 1 } }), 's', 1_000))
+
+  expect(state.writes).toBe(1)
+  expect((await readLedger($))?.total.prompts).toBe(1)
+
+  // Refused every time: five tries, then it gives up without throwing.
+  let tries = 0
+
+  $.store.get = async () => {
+    tries++
+
+    throw new Error('the lock is busy')
+  }
+  await changeLedger($, l => l)
+  expect(tries).toBe(5)
+})
+
+test('a record from before milestones were kept is a whole one', () => {
+  const { milestones, ...older } = freshLedger(1_000)
+
+  expect(milestones).toEqual({})
+  expect(parseLedger(older)).toEqual({ ...older, milestones: {} })
+  expect(parseLedger({ ...older, milestones: { prompts: 100 } })?.milestones).toEqual({ prompts: 100 })
+  expect(parseLedger({ ...older, milestones: 'x' })).toBeNull()
+})
+
 test('a failing store never reaches the session', async () => {
   const $ = {
     store: {

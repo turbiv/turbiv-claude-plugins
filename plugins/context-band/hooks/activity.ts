@@ -305,7 +305,8 @@ export function hookActivity(on: On): void {
   on('prompt.submit', async ($, e, next) => {
     const ended = e.origin.kind === 'task-notification' ? parseTaskEnd(e.text) : undefined
 
-    void notePrompt($, e.text, e.command === undefined ? e.origin.kind : 'command')
+    // Not the engine's own messages, such as an idle notice.
+    if (e.isMeta !== true) void notePrompt($, e.text, e.command === undefined ? e.origin.kind : 'command')
 
     if (ended !== undefined) {
       noteBackgroundEnd(ended.taskId)

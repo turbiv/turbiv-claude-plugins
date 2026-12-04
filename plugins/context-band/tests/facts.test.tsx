@@ -93,7 +93,8 @@ test('a record announced today is an ordinary fact, and the busiest day is only 
 })
 
 test('a milestone is news only while the total is exactly the round number', () => {
-  const text = (n: number) => find(countedFacts(ledger({ total: { prompts: n } }), NOW, 's'), 'milestone-prompts')
+  const days = [day(NOW, { sums: { prompts: 1 } })]
+  const text = (n: number) => find(countedFacts(ledger({ days, total: { prompts: n } }), NOW, 's'), 'milestone-prompts')
 
   expect(text(1_000)).toEqual({ id: 'milestone-prompts', kind: 'now', text: 'Prompt 1,000 since the crab came' })
   expect(text(1_001)).toBeUndefined()
@@ -101,6 +102,21 @@ test('a milestone is news only while the total is exactly the round number', () 
   expect(text(250)?.kind).toBe('now')
   expect(text(2_500)?.kind).toBe('now')
   expect(text(300)).toBeUndefined()
+})
+
+test('a milestone needs a prompt or a thank-you today, and is announced once', () => {
+  const total = { prompts: 250, thanks: 100 }
+  const ids = (sums: Record<string, number>, milestones: Record<string, number> = {}) =>
+    countedFacts(ledger({ days: [day(NOW, { sums })], total, milestones }), NOW, 's')
+      .map(f => f.id)
+      .filter(id => id.startsWith('milestone-'))
+
+  expect(ids({})).toEqual([])
+  expect(ids({ prompts: 1 })).toEqual(['milestone-prompts'])
+  expect(ids({ prompts: 1, thanks: 1 })).toEqual(['milestone-prompts', 'milestone-thanks'])
+  expect(ids({ prompts: 1, thanks: 1 }, { thanks: 100 })).toEqual(['milestone-prompts'])
+  // The one before it says nothing of this one.
+  expect(ids({ prompts: 1 }, { prompts: 100 })).toEqual(['milestone-prompts'])
 })
 
 test('sessions just before a round number say how many are left', () => {
@@ -326,6 +342,23 @@ test('calendar facts say true things', () => {
   expect(text(at(2026, 12, 31), 'date-prime')).toBe("Today's date, 20261231, is a prime number")
   expect(text(at(2026, 12, 4), 'date-prime')).toBeUndefined()
   expect(text(at(2026, 12, 4), 'seconds')).toMatch(/^1\.[0-9] billion seconds since 1970$/)
+})
+
+test('the top tool is one with a name to read', () => {
+  const top = (tools: Record<string, number>) =>
+    find(countedFacts(withToday({ names: { tools } }), NOW, 's'), 'top-tool')?.text
+
+  expect(top({ mcp__0a1b2c3d__list: 212, Bash: 60 })).toBe('Top tool today: Bash, 60 times')
+  expect(top({ mcp__0a1b2c3d__list: 212 })).toBeUndefined()
+})
+
+test('the best streak shows only when it is longer than the one that runs', () => {
+  const ids = (days: number[]) =>
+    countedFacts(ledger({ used: days.map(d => dayOf(at(2026, 11, d))) }), at(2026, 11, 30), 's').map(f => f.id)
+
+  expect(ids([27, 28, 29, 30])).toContain('streak')
+  expect(ids([27, 28, 29, 30])).not.toContain('best-streak')
+  expect(ids([10, 11, 12, 13, 14, 28, 29, 30])).toContain('best-streak')
 })
 
 test('the moon is lit by the phase of the day', () => {

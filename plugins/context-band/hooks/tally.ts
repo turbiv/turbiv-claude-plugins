@@ -29,6 +29,7 @@ export type Ledger = {
   lastPrompt: { at: number; session: string } | null
   stretchFrom: number // first prompt since the last 30-minute gap
   github: Record<string, { at: number; text: string | null }>
+  milestones: Record<string, number> // the total each milestone was last announced at
 }
 
 export type Delta = {
@@ -135,6 +136,8 @@ export const parseLedger = (stored: unknown): Ledger | null => {
   if (!isRecord(stored) || stored.v !== 1) return null
 
   const { since, days, total, best, used, live, lastPrompt, stretchFrom, github } = stored
+  // Absent in a record from before it was kept.
+  const { milestones = {} } = stored
 
   const lastPromptOk =
     lastPrompt === null || (isRecord(lastPrompt) && isNumber(lastPrompt.at) && typeof lastPrompt.session === 'string')
@@ -149,7 +152,8 @@ export const parseLedger = (stored: unknown): Ledger | null => {
     !everyValue(live, isLive) ||
     !lastPromptOk ||
     !isNumber(stretchFrom) ||
-    !everyValue(github, isGithub)
+    !everyValue(github, isGithub) ||
+    !isNumbers(milestones)
   ) {
     return null
   }
@@ -165,6 +169,7 @@ export const parseLedger = (stored: unknown): Ledger | null => {
     lastPrompt: lastPrompt as Ledger['lastPrompt'],
     stretchFrom,
     github: github as Ledger['github'],
+    milestones,
   }
 }
 
@@ -181,6 +186,7 @@ export const freshLedger = (now: number, used: string[] = []): Ledger => ({
   lastPrompt: null,
   stretchFrom: 0,
   github: {},
+  milestones: {},
 })
 
 // ---- the minutes of a day ----
@@ -381,31 +387,26 @@ const isNewer = (stored: unknown): boolean =>
   isRecord(stored) && typeof stored.v === 'number' && stored.v > 1
 
 // Reads the newest record, applies the change and writes it only if nobody
-// wrote in between; if somebody did, applies it again to what they wrote. A
-// write the store refuses (its lock was busy) uses up a try like a lost one.
+// wrote in between; if somebody did, applies it again to what they wrote. A read
+// or write the store refuses (its lock was busy) uses up a try like a lost one.
 // After a few misses it gives up: the band carries on, and the counts may be
 // lost. A record that cannot be read is replaced by an empty one, unless a
 // newer version wrote it: then the change is dropped.
 export async function changeLedger($: EngineInterface, change: (l: Ledger) => Ledger): Promise<void> {
-  try {
-    for (let i = 0; i < MAX_TRIES; i++) {
+  for (let i = 0; i < MAX_TRIES; i++) {
+    try {
       const held = await $.store.get(STORE_KEY, { isVersioned: true })
       const parsed = parseLedger(held.value)
 
       if (parsed === null && isNewer(held.value)) return
 
       const next = change(parsed ?? freshLedger(Date.now()))
+      const { isSet } = await $.store.set(STORE_KEY, next, { ifVersion: held.version })
 
-      try {
-        const { isSet } = await $.store.set(STORE_KEY, next, { ifVersion: held.version })
-
-        if (isSet) return
-      } catch {
-        // The store's lock was busy: try again.
-      }
+      if (isSet) return
+    } catch {
+      // The store is a convenience: nothing here may reach the session.
     }
-  } catch {
-    // The store is a convenience: nothing here may reach the session.
   }
 }
 

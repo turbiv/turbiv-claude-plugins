@@ -40,22 +40,35 @@ const memoryStore = (on: any, entries: Record<string, unknown>) => {
 }
 
 // The plugin's own events, over a store and a clock in memory. A tool call
-// answers with what `replies` holds for its id.
+// answers with what `replies` holds for its id. `surfaces` is the session's
+// roster, and `session.id` its id: a test changes both. `during` runs inside
+// session.start, where other plugins' start hooks do.
 const boot = async (
   $: any,
   on: any,
-  { isInteractive = true, surface = 'desktop' as string | null, entries = {} as Record<string, unknown> } = {},
+  {
+    isInteractive = true,
+    surfaces = ['terminal'] as string[],
+    entries = {} as Record<string, unknown>,
+    clock = mock.clock(on, { now: NOW }) as { advance: (ms: number) => Promise<void> },
+    during = async () => {},
+  } = {},
 ) => {
-  const clock = mock.clock(on, { now: NOW })
   const replies = new Map<string, Reply>()
-
+  const session = { id: 'session' }
   const store = memoryStore(on, entries)
 
   on('session.attach', (_: unknown, e: { clientId: string }) => ({ clientId: e.clientId }))
   on('session.state', (_: unknown, e: { status: string }) => ({ status: e.status }))
-  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.start', async (_: unknown, e: { cwd: string }) => {
+    await during()
+
+    return { cwd: e.cwd }
+  })
+  on('session.end', (_: unknown, e: { sessionId: string }) => ({ sessionId: e.sessionId }))
+  on('session.id', () => ({ value: session.id }))
   on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
-  on('session.surfaces', () => ({ value: ['terminal'] }))
+  on('session.surfaces', () => ({ value: surfaces }))
   on('session.usage', () => ({
     value: { startedAt: 0, context: { tokens: 1_000, window: 200_000, percent: 1 }, rateLimits: [] },
   }))
@@ -63,11 +76,13 @@ const boot = async (
   on('prompt.submit', (_: unknown, e: { text: string }) => ({ text: e.text }))
   on('turn.complete', (_: unknown, e: { answer: string }) => ({ text: e.answer }))
   on('tool.call', (_: unknown, e: { tool_use_id: string }) => replies.get(e.tool_use_id) ?? { result: {} })
-  await $.session.start({ cwd: '/', surface, isInteractive })
-
   held = store
 
-  return { clock, replies, store }
+  const start = () => $.session.start({ cwd: '/', surface: surfaces[0] ?? null, isInteractive })
+
+  await start()
+
+  return { clock, replies, store, session, start }
 }
 
 let n = 0
@@ -460,7 +475,7 @@ test('the end of work that was never seen to start counts nothing', async ($, on
 })
 
 test('a session no person can be at stores nothing', async ($, on) => {
-  const { replies } = await boot($, on, { isInteractive: false, surface: null })
+  const { replies } = await boot($, on, { isInteractive: false, surfaces: [] })
   const { args, reply } = edit('/p/a.ts', ['+1'])
 
   await submit($, 'hello', 'sdk')
@@ -472,7 +487,7 @@ test('a session no person can be at stores nothing', async ($, on) => {
 })
 
 test('a surface that attaches later makes it a session a person is at', async ($, on) => {
-  await boot($, on, { isInteractive: false, surface: null })
+  await boot($, on, { isInteractive: false, surfaces: [] })
   await endTurn($)
   expect(held.read('facts')).toBeUndefined()
 
@@ -549,4 +564,226 @@ test('an interrupted turn counts its time and none of its answer', async ($, on)
   expect(day.sums.answers ?? 0).toBe(0)
   expect(day.sums.answerWords ?? 0).toBe(0)
   expect(day.sums.sorry ?? 0).toBe(0)
+})
+
+// ---- a session ----
+
+test('an app that attaches while the session starts is a person at it', async ($, on) => {
+  const surfaces: string[] = []
+
+  await boot($, on, {
+    isInteractive: false,
+    surfaces,
+    during: async () => {
+      surfaces.push('desktop')
+      await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
+    },
+  })
+  await submit($, 'hello', 'sdk')
+  await endTurn($)
+
+  expect((await sums()).prompts).toBe(1)
+})
+
+test('a reload is not another session', async ($, on) => {
+  const { start } = await boot($, on)
+
+  await endTurn($)
+  await start()
+  await endTurn($)
+  await start()
+  await endTurn($)
+
+  expect((await sums()).sessions).toBe(1)
+})
+
+test('/clear and /resume start another chat and another session', async ($, on) => {
+  const { clock, session } = await boot($, on)
+  const end = (reason: string) => $.session.end({ reason, sessionId: session.id, resume: { id: session.id } } as any)
+
+  for (let i = 0; i < 3; i++) await submit($, 'one')
+
+  await endTurn($)
+  await end('clear')
+  session.id = 'second'
+  await clock.advance(MIN)
+
+  for (let i = 0; i < 2; i++) await submit($, 'two')
+
+  await endTurn($)
+  await end('resume')
+  session.id = 'third'
+  await clock.advance(MIN)
+  await submit($, 'three')
+  await endTurn($)
+
+  const l = await ledger()
+
+  expect(l.best.promptsInSession?.value).toBe(3)
+  expect(today(l, NOW).sums.sessions).toBe(3)
+  expect(l.lastPrompt?.session).toBe('third')
+  // One after the other: not at once, and no hop between them.
+  expect(Object.keys(l.live)).toEqual(['third'])
+  expect(today(l, NOW).tops.sessionsAtOnce).toBe(1)
+  expect(today(l, NOW).sums.hops ?? 0).toBe(0)
+})
+
+test("the engine's own messages are not prompts of the user", async ($, on) => {
+  await boot($, on)
+  await $.prompt.submit({ text: 'idle', wait: false, origin: { kind: 'unclassified' }, isMeta: true } as any)
+  await submit($, 'hello', 'unclassified')
+  await endTurn($)
+
+  expect((await sums()).prompts).toBe(1)
+})
+
+// ---- time the computer sleeps ----
+
+const read = ($: any, replies: Map<string, Reply>) => call($, replies, 'Read', { file_path: '/p/a' }, { result: {} })
+
+test('a turn the computer slept through counts the time awake', async ($, on) => {
+  const { clock, replies } = await boot($, on)
+
+  await submit($, 'go')
+  await clock.advance(3 * MIN)
+  await read($, replies)
+  // The lid closes.
+  await clock.advance(9 * 60 * MIN)
+  await read($, replies)
+  await clock.advance(2 * MIN)
+  await endTurn($, 9 * 60 * MIN + 5 * MIN)
+
+  const l = await ledger()
+
+  expect(today(l, NOW + 9 * 60 * MIN).tops.turnMs).toBe(5 * MIN)
+  expect(l.best.busyDay?.value).toBe(5)
+})
+
+test('a long turn with something happening every few minutes is all work', async ($, on) => {
+  const { clock, replies } = await boot($, on)
+
+  await submit($, 'go')
+
+  for (let i = 0; i < 6; i++) {
+    await clock.advance(10 * MIN)
+    await read($, replies)
+  }
+
+  await endTurn($, 60 * MIN)
+
+  expect(today(await ledger(), NOW).tops.turnMs).toBe(60 * MIN)
+})
+
+test('a model that writes for a long time is at work', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+
+  on('turn.step', async function* () {
+    await clock.sleep(10 * MIN)
+    yield { kind: 'text', index: 0, text: 'and on' }
+    await clock.sleep(10 * MIN)
+
+    return { turnId: 't1', index: 0, answer: 'and on', toolUses: [], stopReason: 'end_turn' }
+  } as any)
+  await boot($, on, { clock })
+
+  const write = async () => {
+    const stream = ($ as any).turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-5', messageCount: 3 })
+
+    for await (const chunk of stream) void chunk
+
+    await stream.result
+  }
+  const written = write()
+
+  await clock.advance(10 * MIN)
+  await clock.advance(10 * MIN)
+  await written
+  await endTurn($, 20 * MIN)
+
+  expect(today(await ledger(), NOW).tops.turnMs).toBe(20 * MIN)
+})
+
+test('the time between two turns takes nothing from the second', async ($, on) => {
+  const { clock } = await boot($, on)
+
+  await endTurn($, MIN)
+  await clock.advance(3 * 60 * MIN)
+  await submit($, 'go')
+  await clock.advance(12 * MIN)
+  await endTurn($, 12 * MIN)
+
+  expect(today(await ledger(), NOW).tops.turnMs).toBe(12 * MIN)
+})
+
+test('a wait of hours ago is still taken out of the turn it was in', async ($, on) => {
+  const { clock, replies } = await boot($, on)
+
+  await submit($, 'go')
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await clock.advance(60 * MIN)
+  await $.session.state({ status: 'busy' })
+
+  for (let i = 0; i < 15; i++) {
+    await clock.advance(10 * MIN)
+    await read($, replies)
+  }
+
+  await endTurn($, MIN, { agentId: 'a1' })
+  await clock.advance(10 * MIN)
+  await endTurn($, 220 * MIN)
+
+  expect(today(await ledger(), NOW).tops.turnMs).toBe(160 * MIN)
+})
+
+test('where the band is drawn, a command that runs for 40 minutes is all work', async ($, on) => {
+  const { clock, replies } = await boot($, on, { surfaces: ['desktop'] })
+
+  await submit($, 'go')
+  await clock.advance(40 * MIN)
+  await read($, replies)
+  await endTurn($, 40 * MIN)
+
+  expect(today(await ledger(), NOW).tops.turnMs).toBe(40 * MIN)
+})
+
+// A clock that jumps while its timers stand still, as when the computer sleeps.
+const sleepyClock = (on: any) => {
+  let slept = 0
+  const clock = mock.clock(
+    ((event: string, ...rest: any[]) =>
+      event === 'clock.now'
+        ? on('clock.now', () => ({ value: clock.now() + slept }))
+        : on(event, ...rest)) as any,
+    { now: NOW },
+  )
+
+  return {
+    advance: clock.advance,
+    sleep: (ms: number) => {
+      slept += ms
+    },
+  }
+}
+
+test('where the band is drawn, short sleeps in a long command are not work', async ($, on) => {
+  const clock = sleepyClock(on)
+  const { replies } = await boot($, on, { surfaces: ['desktop'], clock })
+
+  await submit($, 'go')
+  await clock.advance(MIN)
+
+  // The computer wakes for a moment every ten minutes.
+  for (let i = 0; i < 6; i++) {
+    clock.sleep(10 * MIN)
+    await clock.advance(20_000)
+  }
+
+  await clock.advance(20 * MIN)
+  await read($, replies)
+  await endTurn($, 83 * MIN)
+
+  const worked = today(await ledger(), NOW).tops.turnMs ?? 0
+
+  expect(worked).toBeGreaterThanOrEqual(20 * MIN)
+  expect(worked).toBeLessThanOrEqual(23 * MIN)
 })

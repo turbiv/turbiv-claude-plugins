@@ -2,7 +2,7 @@ import { atom, update } from 'claude-code'
 import type { EngineInterface, On, Timer } from 'claude-code'
 
 import type { Baseline, Level, Pace } from '../types'
-import { noteModel } from './count'
+import { noteModel, noteStream } from './count'
 
 // How hard the session works: the output tokens (the model's answer, its
 // thinking and its tool calls, subagents' too) of the last minute, against the
@@ -232,6 +232,7 @@ export function hookPace(on: On): void {
 
         estimated += tokens
         record(tokens, Date.now())
+        noteStream()
       }
 
       yield chunk

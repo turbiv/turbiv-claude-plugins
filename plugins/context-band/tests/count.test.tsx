@@ -15,14 +15,16 @@ const memoryStore = (on: any, entries: Record<string, unknown>) => {
   const held = new Map<string, { value: unknown; version: number }>(
     Object.entries(entries).map(([k, value]) => [k, { value, version: 1 }]),
   )
-  const state = { refuse: false }
+  const state = { refuse: false, hold: null as Promise<void> | null }
 
   on('store.get', (_: unknown, e: { key: string; isVersioned?: true }) => {
     const entry = held.get(e.key)
 
     return { value: entry?.value, ...(e.isVersioned ? { version: entry?.version ?? 0 } : {}) }
   })
-  on('store.set', (_: unknown, e: { key: string; value: unknown; ifVersion?: number }) => {
+  on('store.set', async (_: unknown, e: { key: string; value: unknown; ifVersion?: number }) => {
+    await state.hold
+
     if (state.refuse) throw new Error('the lock is busy')
 
     const version = held.get(e.key)?.version ?? 0
@@ -95,10 +97,17 @@ const endTurn = ($: any, durationMs = 1_000, extra: object = {}) =>
 
 const submit = ($: any, text: string, kind = 'composer') => $.prompt.submit({ text, wait: false, origin: { kind } })
 
+// The plugin saves behind its hooks: let what it has queued run.
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise(resolve => setTimeout(resolve, 0))
+}
+
 // Set by each boot: the store of the test that runs.
 let held: ReturnType<typeof memoryStore>
 
 const ledger = async (): Promise<Ledger> => {
+  await settle()
+
   const stored = parseLedger(held.read('facts'))
 
   if (stored === null) throw new Error('no record')
@@ -482,4 +491,62 @@ test('a store that fails never reaches the session', async ($, on) => {
   await call($, replies, 'Edit', args, reply)
   await endTurn($)
   await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+})
+
+// A store whose writes wait for the test: nothing the session does waits too.
+test('a slow store holds up nothing, and the counts land when it answers', async ($, on) => {
+  const { replies, store } = await boot($, on)
+  let release = () => {}
+
+  store.state.hold = new Promise<void>(resolve => {
+    release = resolve
+  })
+
+  const { args, reply } = edit('/p/a.ts', ['+1', '+2'])
+
+  // None of these may wait for the write: the test would hang here.
+  await submit($, 'hello')
+  await call($, replies, 'Edit', args, reply)
+  await endTurn($)
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await $.session.state({ status: 'busy' })
+  await submit($, 'again')
+  await endTurn($)
+  expect(store.read('facts')).toBeUndefined()
+
+  store.state.hold = null
+  release()
+
+  const day = today(await ledger(), NOW)
+
+  // Both turns' counts, once each, in the order they happened.
+  expect(day.sums).toMatchObject({ prompts: 2, added: 2, answers: 2, tools: 1 })
+})
+
+test("a subagent's waiting is not its working time", async ($, on) => {
+  const { clock } = await boot($, on)
+
+  await clock.advance(MIN)
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await clock.advance(3 * MIN)
+  await $.session.state({ status: 'busy' })
+  await clock.advance(MIN)
+  await endTurn($, 5 * MIN, { agentId: 'a1' })
+
+  const day = today(await ledger(), NOW + 5 * MIN)
+
+  expect(day.sums.subagentMs).toBe(2 * MIN)
+  expect(day.tops.subagentMs).toBe(2 * MIN)
+})
+
+test('an interrupted turn counts its time and none of its answer', async ($, on) => {
+  await boot($, on)
+  await endTurn($, 2 * MIN, { isAborted: true, reason: 'aborted', answer: 'Sorry, I was cut o' })
+
+  const day = today(await ledger(), NOW)
+
+  expect(day.tops.turnMs).toBe(2 * MIN)
+  expect(day.sums.answers ?? 0).toBe(0)
+  expect(day.sums.answerWords ?? 0).toBe(0)
+  expect(day.sums.sorry ?? 0).toBe(0)
 })

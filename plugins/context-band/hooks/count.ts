@@ -20,6 +20,7 @@ const COUNTED_ORIGINS = new Set(['composer', 'bridge', 'sdk', 'unclassified'])
 const MINUTE_MS = 60_000
 const AT_ONCE_MS = 5 * MINUTE_MS
 const LIVE_MS = 30 * MINUTE_MS
+const WAIT_KEPT_MS = 2 * 60 * MINUTE_MS
 
 // The bookkeeping below is the module's own: a reload starts it over.
 let isCounting = false
@@ -37,6 +38,15 @@ let sessionPrompts = 0
 let waitingSince: number | null = null
 let waits: Span[] = []
 const background = new Map<string, number>()
+
+// Everything that talks to the engine or the store runs here, one after the
+// other, behind the hook that raised it: a hook never waits for the store, and
+// the saves of one session keep their order.
+let chain: Promise<void> = Promise.resolve()
+
+const enqueue = (job: () => Promise<void>): void => {
+  chain = chain.then(job).catch(() => undefined)
+}
 
 const reset = (): void => {
   delta = EMPTY()
@@ -200,22 +210,22 @@ export function noteTool(call: {
 // A session counts when a person can be at it: from session.start when it is
 // interactive or has a surface, or when a surface attaches later.
 export async function startCounting($: EngineInterface, isPerson: boolean): Promise<void> {
-  try {
-    if (!isPerson || isCounting) return
+  if (!isPerson || isCounting) return
 
-    isCounting = true
+  isCounting = true
+  bump(delta.sums, 'sessions')
 
+  const when = now($)
+
+  enqueue(async () => {
     try {
       sessionId = await $.session.id()
     } catch {
       sessionId = 'session'
     }
 
-    bump(delta.sums, 'sessions')
-    await firstFill($, await now($))
-  } catch {
-    // Counting is a convenience.
-  }
+    await firstFill($, await when)
+  })
 }
 
 const SPEECH = {
@@ -229,20 +239,25 @@ export async function notePrompt($: EngineInterface, text: string, origin: strin
   try {
     if (!isCounting || !COUNTED_ORIGINS.has(origin)) return
 
-    const at = await now($)
+    const when = now($)
     const words = wordsOf(text)
+    const questions = [...text].filter(c => c === '?').length
+    const hasPlease = SPEECH.please.test(text)
+    const hasThanks = SPEECH.thanks.test(text)
 
-    bump(delta.sums, 'prompts')
-    bump(delta.sums, 'promptWords', words)
+    enqueue(async () => {
+      bump(delta.sums, 'prompts')
+      bump(delta.sums, 'promptWords', words)
 
-    if (SPEECH.please.test(text)) bump(delta.sums, 'please')
+      if (hasPlease) bump(delta.sums, 'please')
 
-    if (SPEECH.thanks.test(text)) bump(delta.sums, 'thanks')
+      if (hasThanks) bump(delta.sums, 'thanks')
 
-    raise(delta.best, 'promptWords', words)
-    raise(delta.best, 'questionsInPrompt', [...text].filter(c => c === '?').length)
-    raise(delta.best, 'promptsInSession', ++sessionPrompts)
-    delta.prompts.push({ at })
+      raise(delta.best, 'promptWords', words)
+      raise(delta.best, 'questionsInPrompt', questions)
+      raise(delta.best, 'promptsInSession', ++sessionPrompts)
+      delta.prompts.push({ at: await when })
+    })
   } catch {
     // Counting is a convenience.
   }
@@ -309,49 +324,60 @@ async function save($: EngineInterface, at: number, isWaiting: boolean): Promise
   })
 }
 
-// A turn ended: the main loop's, or a subagent's.
+// The part of [from, to) not spent waiting on the person.
+const workedSpans = (from: number, to: number, at: number): Span[] =>
+  withoutWaits(from, to, waitingSince === null ? waits : [...waits, { from: waitingSince, to: at }])
+
+// A turn ended: the main loop's, or a subagent's. The save runs behind the
+// hook, not in it.
 export async function noteTurnEnd(
   $: EngineInterface,
-  turn: { answer: string; durationMs: number; isSubagent: boolean; tokens: number },
+  turn: { answer: string; durationMs: number; isSubagent: boolean; tokens: number; isAborted?: boolean },
 ): Promise<void> {
   try {
     if (!isCounting) return
 
-    const at = await now($)
+    const when = now($)
+    // Only counts leave this call: the text is not kept.
+    const words = wordsOf(turn.answer)
+    const isSorry = SPEECH.sorry.test(turn.answer)
 
-    bump(delta.sums, 'tokens', turn.tokens)
-
-    if (turn.isSubagent) {
-      bump(delta.sums, 'subagentMs', turn.durationMs)
-      raise(delta.tops, 'subagentMs', turn.durationMs)
-    } else {
-      const spans = waitingSince === null ? waits : [...waits, { from: waitingSince, to: at }]
-      const busy = withoutWaits(at - turn.durationMs, at, spans)
+    enqueue(async () => {
+      const at = await when
+      const busy = workedSpans(at - turn.durationMs, at, at)
       const worked = busy.reduce((sum, s) => sum + (s.to - s.from), 0)
 
-      delta.busy.push(...busy)
-      raise(delta.tops, 'turnMs', worked)
-      bump(delta.sums, 'answers')
+      bump(delta.sums, 'tokens', turn.tokens)
 
-      const words = wordsOf(turn.answer)
+      if (turn.isSubagent) {
+        bump(delta.sums, 'subagentMs', worked)
+        raise(delta.tops, 'subagentMs', worked)
+      } else {
+        delta.busy.push(...busy)
+        raise(delta.tops, 'turnMs', worked)
 
-      bump(delta.sums, 'answerWords', words)
-      raise(delta.best, 'answerWords', words)
+        // An interrupted answer is cut off: it says nothing of the answers.
+        if (turn.isAborted !== true) {
+          bump(delta.sums, 'answers')
+          bump(delta.sums, 'answerWords', words)
+          raise(delta.best, 'answerWords', words)
 
-      if (SPEECH.sorry.test(turn.answer)) bump(delta.sums, 'sorry')
+          if (isSorry) bump(delta.sums, 'sorry')
+        }
 
-      if (model !== '') nameOf('models', model)
+        if (model !== '') nameOf('models', model)
 
-      turnTools = 0
-      turnFiles = new Set()
-      editFile = ''
-      editRun = 0
-      waits = []
+        turnTools = 0
+        turnFiles = new Set()
+        editFile = ''
+        editRun = 0
+      }
 
-      if (waitingSince !== null) waitingSince = at
-    }
+      // A wait that ended before this turn began is of no use to a later one.
+      waits = waits.filter(w => w.to > at - WAIT_KEPT_MS)
 
-    await save($, at, waitingSince !== null)
+      await save($, at, waitingSince !== null)
+    })
   } catch {
     // Counting is a convenience.
   }
@@ -364,19 +390,22 @@ export async function noteState($: EngineInterface, status: 'busy' | 'waiting' |
     if (!isCounting) return
 
     const isWaiting = status === 'waiting'
+    const when = now($)
 
-    if (isWaiting === (waitingSince !== null)) return
+    enqueue(async () => {
+      if (isWaiting === (waitingSince !== null)) return
 
-    const at = await now($)
+      const at = await when
 
-    if (isWaiting) {
-      waitingSince = at
-    } else if (waitingSince !== null) {
-      waits.push({ from: waitingSince, to: at })
-      waitingSince = null
-    }
+      if (isWaiting) {
+        waitingSince = at
+      } else if (waitingSince !== null) {
+        waits.push({ from: waitingSince, to: at })
+        waitingSince = null
+      }
 
-    await save($, at, isWaiting)
+      await save($, at, isWaiting)
+    })
   } catch {
     // Counting is a convenience.
   }
@@ -410,7 +439,7 @@ export function resetCounting(): void {
 
 export function hookCount(on: On): void {
   on('session.state', async ($, e, next) => {
-    await noteState($, e.status)
+    void noteState($, e.status)
 
     return next(e)
   })

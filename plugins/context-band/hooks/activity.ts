@@ -305,7 +305,7 @@ export function hookActivity(on: On): void {
   on('prompt.submit', async ($, e, next) => {
     const ended = e.origin.kind === 'task-notification' ? parseTaskEnd(e.text) : undefined
 
-    await notePrompt($, e.text, e.command === undefined ? e.origin.kind : 'command')
+    void notePrompt($, e.text, e.command === undefined ? e.origin.kind : 'command')
 
     if (ended !== undefined) {
       noteBackgroundEnd(ended.taskId)
@@ -354,11 +354,12 @@ export function hookActivity(on: On): void {
     // turn is not yours to answer.
     if (agentId === undefined) await wake($)
 
-    await noteTurnEnd($, {
+    void noteTurnEnd($, {
       answer: e.answer,
       durationMs: e.durationMs,
       isSubagent: agentId !== undefined,
       tokens: e.usage?.output_tokens ?? 0,
+      isAborted: e.isAborted,
     })
 
     return next(e)

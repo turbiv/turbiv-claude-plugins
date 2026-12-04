@@ -34,7 +34,7 @@ It shows:
 
   ![Every crab state: rows for idle, thinking, working, background, several and waiting; columns for the pace from calm to meltdown, then cooling down](docs/crab-states.png)
 
-  The usual rate is learned, not set: only minutes in which the model actually wrote count, a burst counts for at most three times the usual rate, and each model has its own. It is kept between sessions in the plugin's own store (a small JSON file under your Claude Code configuration folder: numbers only, no prompts or replies). Until the band has seen a model for a few minutes, it uses a guess of 2,500 tokens a minute. The level reads the stream as it arrives (about 4 characters to a token) and settles on the API's own count when each response ends.
+  The usual rate is learned, not set: only minutes in which the model actually wrote count, a burst counts for at most three times the usual rate, and each model has its own. It is kept between sessions in the plugin's own store (a small JSON file under your Claude Code configuration folder: numbers only, no prompts or replies; "What it saves and runs" below lists what else it keeps). Until the band has seen a model for a few minutes, it uses a guess of 2,500 tokens a minute. The level reads the stream as it arrives (about 4 characters to a token) and settles on the API's own count when each response ends.
 - **Context fill**: a 12-cell bar and percent, green below 40%, amber from 40%, red from 85%, then tokens used of the window.
 - **What you spend**, decided per session from what the API reports:
   - on a Pro/Max subscription (its responses carry the 5-hour and 7-day windows): those windows, and when each resets;
@@ -42,9 +42,22 @@ It shows:
     an estimate.
 
   A claude.ai login shows neither until its first response says which it is.
-- **Spotify's current track** (macOS only), on the right. It asks Spotify only when it is already running, every 5 seconds, so it never launches it.
+- **On the right, the Spotify song or a fact** (macOS only for the song). A song that is playing shows as before; it asks Spotify only when it is already running, every 5 seconds, so it never launches it. A paused song does not count. Otherwise a new fact shows every 20 seconds, as plain text cut with `…` if the band is narrow. The kinds:
+  - counted as Claude works: `6 days in a row`, `Claude worked 2h 14m`, `+412 −98` lines changed today, `Top tool today: Bash, 212 times`;
+  - git, for the current project: `5 files not committed`, `Mostly TypeScript: 64% of the code`, `Last commit: 2 hours ago`;
+  - GitHub, through `gh`: `2 pull requests need you`, `Checks failed on your pull request`;
+  - the clock, the calendar and trivia: `The moon is 82% lit right now`, `12:34, all in a row`, `Crabs can taste with their feet`, `Python is named after Monty Python`.
 
-In a terminal session the band draws nothing and does not poll Spotify; the terminal keeps its own status line.
+  A count that would be small or zero is not shown ("You sent 1 prompt today" never appears). Facts that need you (reviews waiting, failed checks, an approval, other sessions waiting) come first, every third turn while they are true. Next come things that just happened: a new record, a milestone, a special minute. The rest alternate between your own numbers and trivia, in random order, with none repeated until the others of its kind have had their turn. In a terminal session the band draws nothing: the terminal keeps its own status line.
+
+## What it saves and runs
+
+- It keeps counts, records and today's file names (for "Most edited today") in the plugin's own store, a small JSON file under your Claude Code configuration folder on this computer. Nothing is sent anywhere.
+- Words such as "please" and "sorry" are counted in your prompts and Claude's replies. The text of prompts and replies is never kept.
+- Facts about the project run `git`, and facts about GitHub run `gh`, both read-only. `gh` uses your own sign-in. If `gh` is missing or signed out, its facts are hidden.
+- The first time, it reads the dates (not the contents) of your old chat files, once, to work out the streaks.
+- Terminal sessions are counted too, though the band is only drawn in the apps.
+- Uninstalling leaves the saved file behind. To delete it: `rm ~/.claude/plugins/store/context-band_*.json`
 
 ## Install
 

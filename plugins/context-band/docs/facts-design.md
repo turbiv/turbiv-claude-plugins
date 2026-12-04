@@ -212,7 +212,7 @@ Numbers are examples.
 | Christmas Island built a bridge for crabs | fixed | always |
 | Horseshoe crabs are older than the dinosaurs | fixed | always |
 | An octopus has three hearts and blue blood | fixed | always |
-| Starfish have no brain and no blood | fixed | always |
+| Starfish have no brain, just a nerve ring | fixed | always |
 | The first computer mouse was made of wood | fixed | always |
 | You can still visit the first website | fixed | always |
 | Python is named after Monty Python | fixed | always |
@@ -224,7 +224,7 @@ Numbers are examples.
 | The internet's first message was just "LO" | fixed | always |
 | The first .com name was symbolics.com | fixed | always |
 | Apollo's moon computer had 4 KB of RAM | fixed | always |
-| Git stored its own code after four days | fixed | always |
+| Git hosted its own code within a week | fixed | always |
 | The first webcam watched a coffee pot | fixed | always |
 | Rust's unofficial mascot is a crab: Ferris | fixed | always |
 | PHP first meant Personal Home Page | fixed | always |

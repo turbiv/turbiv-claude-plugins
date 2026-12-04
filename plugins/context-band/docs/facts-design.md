@@ -47,7 +47,9 @@ The points marked † are my calls, not the user's.
 
 **Rotation** †
 - A new fact every 20 seconds, as plain text in the song's place, cut with `…` if the band is narrow.
-- Random order, and none comes back until every fact that can show has had its turn.
+- Boring numbers never show. Each count has a smallest number worth showing, in its `shows` column: "You sent 24 prompts today" starts at 15, so "You sent 1 prompt today" never appears. Nothing boring is needed as a filler, because trivia always has something to show.
+- The order of priority: facts that need the user, then things that just happened (a record, a milestone, a special minute), then the user's own numbers, then trivia. The first two take turns as described below. Of the other turns, about two in three go to the user's own numbers when there are any worth showing, and the rest to trivia, the clock and the calendar.
+- Random order within each kind, and none comes back until the others of its kind have had their turn.
 - Facts that need the user (reviews waiting, failed checks, an approval, other sessions waiting) take every third turn while they are true, but each one at most every 10 minutes. Files not committed and commits not pushed are ordinary facts: they are nearly always true while Claude works, so they would nag.
 - Records start after 7 days of use, so that the first week does not announce one after another. A new record takes the next turn, at most once a day for each record. After that it is an ordinary fact ("now and then" in the `shows` column).
 - Milestones take the next turn when they happen.
@@ -111,14 +113,14 @@ Numbers are examples.
 
 | Fact | Comes from | Shows |
 |---|---|---|
-| 6 days in a row | days with a session | only above 1 |
-| Claude worked 2h 14m | length of each turn today | only above 0 |
-| +412 −98 | lines Claude changed today | only above 0 |
-| Longest turn today: 38m | length of each turn | only above 0 |
-| You sent 24 prompts today | prompts today | only above 0 |
-| Top tool today: Bash, 212 times | tool calls | only above 0 |
-| 9 subagents helped today | subagents | only above 0 |
-| Most edited today: register.tsx, 17 times | file edits | only above 1 |
+| 6 days in a row | days with a session | from 3 days |
+| Claude worked 2h 14m | length of each turn today | from 30 minutes |
+| +412 −98 | lines Claude changed today | from 100 lines changed |
+| Longest turn today: 38m | length of each turn | from 10 minutes |
+| You sent 24 prompts today | prompts today | from 15 |
+| Top tool today: Bash, 212 times | tool calls | from 50 times |
+| 9 subagents helped today | subagents | from 3 |
+| Most edited today: register.tsx, 17 times | file edits | from 5 times |
 | Claude wrote a novel's worth this week | output tokens | only when true |
 | Best recent streak: 12 days | days with a session | always |
 | Busiest day yet: 5h 02m | length of each turn | only on a new record |
@@ -127,11 +129,11 @@ Numbers are examples.
 | Prompt 1,000 since the crab came | prompts | only at round numbers |
 | 2 other sessions wait for your answer | sessions | only above 0 |
 | 3 hours without a break | time since a pause | only above 2 hours |
-| Claude opened files 214 times today | Read tool calls, subagents included | only above 0 |
-| Claude created 7 new files today | Write tool results that made a new file | only above 0 |
+| Claude opened files 214 times today | Read tool calls, subagents included | from 50 times |
+| Claude created 7 new files today | Write tool results that made a new file | from 5 |
 | You took Claude's first option 7 times | answers to Claude's questions today that match option 1 | only from 3 times up |
-| Claude said sorry twice today | counted in Claude's answers, only the count is kept | only above 0 |
-| You said please 6 times today | counted in your prompts, only the count is kept | only above 0 |
+| Claude said sorry twice today | counted in Claude's answers, only the count is kept | from 2 times |
+| You said please 6 times today | counted in your prompts, only the count is kept | from 3 times |
 | Most files changed in one turn: 23 | different files in one turn's Edit and Write calls | on a new record, then now and then |
 | Most actions in one turn: 148 | tool calls per turn | on a new record, then now and then |
 | Fastest minute yet: 31 actions | tool calls per minute in one session | on a new record, then now and then |
@@ -148,9 +150,9 @@ Numbers are examples.
 | 3 more sessions with the crab make 500 | sessions counted so far | only just before a round number |
 | Thank-you number 100 since the crab came | prompts with a thank-you, only the count is kept | only at round numbers |
 | Subagents worked 1h 10m in total today | length of each subagent's run, added up | only from 5 minutes up |
-| Longest subagent job today: 22m | length of each subagent's run | only above 0 |
-| Subagents opened 340 files for Claude | Read calls made by subagents today | only above 0 |
-| Longest background job today: 19m | time from start to end of background commands | only above 0 |
+| Longest subagent job today: 22m | length of each subagent's run | from 10 minutes |
+| Subagents opened 340 files for Claude | Read calls made by subagents today | from 50 |
+| Longest background job today: 19m | time from start to end of background commands | from 10 minutes |
 | You opened 7 sessions today | session starts | only from 3 up |
 | You hopped between sessions 31 times today | prompts sent in another session than the one before | only from 5 up |
 
@@ -158,15 +160,15 @@ Numbers are examples.
 
 | Fact | Comes from | Shows |
 |---|---|---|
-| 5 files not committed | git | only above 0 |
-| 3 commits not pushed | git | only above 0 |
+| 5 files not committed | git | from 5 |
+| 3 commits not pushed | git | from 3 |
 | A year ago today: Fix the login page | git history | only on such days |
 | 41,870 lines in this project | git's line count for all text files | always, in a git repository |
 | Mostly TypeScript: 64% of the code | file endings and sizes in git | only when code files are found |
-| 15 branches in this project | count of local git branches | only above 1 |
-| Biggest commit: 96 files at once | git history, files per commit | only above 1 |
-| Deepest file is 9 folders down | paths of the files git tracks | only above 2 |
-| 23 TODO notes live in the code | git's text search | only above 0 |
+| 15 branches in this project | count of local git branches | from 5 |
+| Biggest commit: 96 files at once | git history, files per commit | from 20 files |
+| Deepest file is 9 folders down | paths of the files git tracks | from 6 folders |
+| 23 TODO notes live in the code | git's text search | from 5 |
 | Last commit: 2 hours ago | date of the last commit | always, in a git repository |
 
 ### GitHub (6)
@@ -176,9 +178,9 @@ Numbers are examples.
 | 2 pull requests need you | GitHub | only above 0 |
 | Checks failed on your pull request | GitHub | only while failed |
 | Your pull request was approved | GitHub | only for a new approval |
-| 148 pull requests merged here | gh, merged pull requests | only above 0 |
-| You reviewed 5 pull requests this week | gh, your reviews by date | only above 0 |
-| 940 GitHub contributions in a year | gh, your contribution calendar | only above 0 |
+| 148 pull requests merged here | gh, merged pull requests | from 10 |
+| You reviewed 5 pull requests this week | gh, your reviews by date | from 3 |
+| 940 GitHub contributions in a year | gh, your contribution calendar | from 100 |
 
 ### Clock, date and trivia (55)
 

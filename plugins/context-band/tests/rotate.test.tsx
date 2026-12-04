@@ -1,9 +1,11 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { triviaFacts } from '../hooks/facts'
+import { countedFacts, triviaFacts } from '../hooks/facts'
 import type { Kind } from '../hooks/facts'
 import { FACT_MS, firstText, order } from '../hooks/rotate'
 import type { Start, Turn } from '../hooks/rotate'
+import { dayOf, freshLedger } from '../hooks/tally'
+import type { Ledger } from '../hooks/tally'
 
 // 4 December 2026, 15:00, local time.
 const NOW = new Date(2026, 11, 4, 15).getTime()
@@ -19,15 +21,24 @@ const seeded = (seed: number) => () => {
 const make = (kind: Kind, n: number) => Array.from({ length: n }, (_, i) => ({ id: `${kind}-${i}`, kind }))
 
 // Plays `turns` turns FACT_MS apart over a pool; each shows the first id.
-const play = (pool: { id: string; kind: Kind }[], turns: number, random = seeded(7), from = NOW) => {
-  const turn: Turn = { count: 0, shown: [] }
+const play = (
+  pool: { id: string; kind: Kind }[],
+  turns: number,
+  random = seeded(7),
+  silent = new Set<string>(),
+  from = NOW,
+) => {
+  const turn: Turn = { count: 0, shown: [], passed: [] }
   const shown: string[] = []
 
   for (let i = 0; i < turns; i++) {
     const at = from + i * FACT_MS
-    const [id] = order(pool, turn, at, random)
+    // Each id is tried in order, as the timer does; a silent one gives no text.
+    const tried = order(pool, turn, at, random)
+    const id = tried.find(t => !silent.has(t))
 
     turn.count += 1
+    turn.passed.push(...tried.slice(0, id === undefined ? tried.length : tried.indexOf(id)).map(t => ({ id: t, at })))
 
     if (id !== undefined) {
       turn.shown.push({ id, at })
@@ -50,6 +61,23 @@ test('what needs the user shows once in ten minutes, and about two in three of t
 
   expect(mine).toBeGreaterThanOrEqual(15)
   expect(mine).toBeLessThanOrEqual(23)
+})
+
+test('facts with nothing to say have had their turn: nothing repeats before the rest have shown', () => {
+  const mine = make('mine', 10)
+  const silent = new Set(mine.slice(0, 4).map(f => f.id))
+  const talking = mine.slice(4).map(f => f.id)
+  // Only the user's own numbers, so that every turn is one of the ten.
+  const shown = play(mine, 120, seeded(3), silent)
+
+  expect(shown).toHaveLength(120)
+  expect(shown.some(id => silent.has(id))).toBe(false)
+
+  for (let round = 0; round < 20; round++) {
+    expect(new Set(shown.slice(round * 6, round * 6 + 6))).toEqual(new Set(talking))
+  }
+
+  for (let i = 1; i < shown.length; i++) expect(shown[i]).not.toBe(shown[i - 1])
 })
 
 test('what needs the user shows again once ten minutes have passed', () => {
@@ -75,7 +103,7 @@ test('no fact comes back until the others of its kind have had their turn', () =
 
 test('news is first in the next turn, once', () => {
   const pool = [...make('trivia', 5), { id: 'record-streak', kind: 'now' as const }]
-  const turn: Turn = { count: 0, shown: [] }
+  const turn: Turn = { count: 0, shown: [], passed: [] }
 
   expect(order(pool, turn, NOW, seeded(1))[0]).toBe('record-streak')
 
@@ -87,7 +115,7 @@ test('news is first in the next turn, once', () => {
 
 test('facts of the minute come at least fifteen minutes apart', () => {
   const pool = [...make('trivia', 5), { id: 'minute-1234', kind: 'now' as const }]
-  const turn: Turn = { count: 0, shown: [{ id: 'minute-1234', at: NOW }] }
+  const turn: Turn = { count: 0, shown: [{ id: 'minute-1234', at: NOW }], passed: [] }
 
   expect(order(pool, turn, NOW + 5 * MIN, seeded(1))).not.toContain('minute-1234')
   expect(order(pool, turn, NOW + 14 * MIN, seeded(1))).not.toContain('minute-1234')
@@ -266,4 +294,73 @@ test('a terminal session shows neither, and starts no timer', async ($, on) => {
   expect(await ui.findAll({ type: 'Text' })).toEqual([])
   await ui.unmount()
   expect(commands).toEqual([])
+})
+
+// ---- records announced ----
+
+const memoryStore = (on: any, entries: Record<string, unknown>) => {
+  const held = new Map<string, { value: unknown; version: number }>(
+    Object.entries(entries).map(([k, value]) => [k, { value, version: 1 }]),
+  )
+
+  on('store.get', (_: unknown, e: { key: string; isVersioned?: true }) => {
+    const entry = held.get(e.key)
+
+    return { value: entry?.value, ...(e.isVersioned ? { version: entry?.version ?? 0 } : {}) }
+  })
+  on('store.set', (_: unknown, e: { key: string; value: unknown; ifVersion?: number }) => {
+    const version = held.get(e.key)?.version ?? 0
+
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+
+    held.set(e.key, { value: e.value, version: version + 1 })
+
+    return { value: { isSet: true, version: version + 1 } }
+  })
+
+  return held
+}
+
+test('a record shown as news is saved as announced today, and is news no more, here or in a new session', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  const ledger = {
+    ...freshLedger(NOW - 10 * 86_400_000),
+    best: { editLines: { value: 40, at: NOW - MIN, announced: '' } },
+  }
+  const held = memoryStore(on, { facts: ledger })
+  const kindOfRecord = () =>
+    countedFacts(held.get('facts')?.value as Ledger, NOW, 'me').find(f => f.id === 'record-editLines')?.kind
+
+  on('session.start', (_: unknown, e: { cwd: string }) => ({ cwd: e.cwd }))
+  on('session.authorize', () => ({ value: { handle: 'h', kind: 'bearer' } }))
+  on('session.surfaces', () => ({ value: ['desktop'] }))
+  on('session.id', () => ({ value: 'me' }))
+  on('session.cwd', () => ({ value: '/work/project' }))
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { tokens: 1, window: 200_000, percent: 1 }, rateLimits: [] },
+  }))
+  on('fs.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 128, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+
+  expect(kindOfRecord()).toBe('now')
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+
+  // The record took the first turn, and today is saved as its day.
+  expect(await bandText($)).toContain('Biggest single edit yet: 40 lines')
+  expect((held.get('facts')?.value as Ledger).best.editLines?.announced).toBe(dayOf(NOW))
+  expect(kindOfRecord()).toBe('mine')
+
+  // This session: it does not come back as news.
+  const version = held.get('facts')?.version
+
+  await clock.advance(FACT_MS)
+  expect((held.get('facts')?.value as Ledger).best.editLines?.announced).toBe(dayOf(NOW))
+
+  // A new session: nothing announces it again.
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.settle()
+  expect(kindOfRecord()).toBe('mine')
+  expect(held.get('facts')?.version).toBeGreaterThanOrEqual(version ?? 0)
 })

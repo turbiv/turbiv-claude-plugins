@@ -28,7 +28,13 @@ const NEWS_GAP_MS = 24 * 60 * MINUTE_MS
 const MINE_SHARE = 2 / 3
 const KEPT = 400
 
-export type Turn = { count: number; shown: { id: string; at: number }[] }
+// shown: what showed. passed: what was tried and gave no text (a lookup that
+// has nothing to say): that was its turn in the round all the same.
+export type Turn = {
+  count: number
+  shown: { id: string; at: number }[]
+  passed: { id: string; at: number }[]
+}
 
 type Entry = { id: string; kind: Kind }
 
@@ -52,11 +58,13 @@ const isSpecialMinute = (id: string): boolean => id.startsWith('minute-')
 // The ids of one kind in the order to try them: those not yet shown in this
 // round first, each group at random. A round ends once every id of the kind has
 // had its turn.
-const rounded = (ids: string[], shown: Turn['shown'], random: () => number): string[] => {
+const rounded = (ids: string[], turn: Turn, random: () => number): string[] => {
   const all = new Set(ids)
   let round = new Set<string>()
+  // Stable: at the same time, what was passed over came before what showed.
+  const history = [...turn.passed, ...turn.shown].sort((a, b) => a.at - b.at)
 
-  for (const { id } of shown) {
+  for (const { id } of history) {
     if (!all.has(id)) continue
 
     round.add(id)
@@ -64,10 +72,17 @@ const rounded = (ids: string[], shown: Turn['shown'], random: () => number): str
     if (round.size >= all.size) round = new Set()
   }
 
-  return [
+  const ranked = [
     ...shuffled(ids.filter(id => !round.has(id)), random),
     ...shuffled(ids.filter(id => round.has(id)), random),
   ]
+  const last = turn.shown.at(-1)?.id
+
+  // The fact that showed last is tried last: never twice in a row, even when
+  // facts with nothing to say are passed over before the next one is found.
+  return last !== undefined && ranked.length > 1 && ranked.includes(last)
+    ? [...ranked.filter(id => id !== last), last]
+    : ranked
 }
 
 // The ids of the pool, best first: the first that gives a text is shown.
@@ -89,8 +104,8 @@ export const order = (pool: Entry[], turn: Turn, now: number, random: () => numb
     turn.count % NEEDS_EVERY === NEEDS_EVERY - 1
       ? ids('needs').filter(id => now - lastShown(id) >= NEEDS_GAP_MS)
       : []
-  const minePart = rounded(ids('mine'), turn.shown, random)
-  const triviaPart = rounded(ids('trivia'), turn.shown, random)
+  const minePart = rounded(ids('mine'), turn, random)
+  const triviaPart = rounded(ids('trivia'), turn, random)
 
   return [
     ...shuffled(news, random),
@@ -134,6 +149,7 @@ export async function firstText(
   ids: string[],
   texts: ReadonlyMap<string, string>,
   lookups: ReadonlyMap<string, Start>,
+  passed: string[] = [],
 ): Promise<{ id: string; text: string } | null> {
   for (const id of ids) {
     const known = texts.get(id)
@@ -141,6 +157,8 @@ export async function firstText(
     const text = known ?? (start === undefined ? null : await ask($, id, start))
 
     if (text !== null && text !== '') return { id, text }
+
+    if (start !== undefined) passed.push(id)
   }
 
   return null
@@ -148,7 +166,7 @@ export async function firstText(
 
 // ---- the timer ----
 
-let turn: Turn = { count: 0, shown: [] }
+let turn: Turn = { count: 0, shown: [], passed: [] }
 let timer: Timer | undefined
 let isBusy = false
 let session: string | undefined
@@ -183,14 +201,17 @@ async function tick($: EngineInterface): Promise<void> {
     const facts = [...triviaFacts(now), ...(ledger === null ? [] : countedFacts(ledger, now, await sessionId($)))]
     const lookups = new Map<string, Start>(LOOKUPS.map(l => [l.id, () => findFact($, l.id, now)]))
     const pool = [...facts, ...LOOKUPS].map(({ id, kind }) => ({ id, kind }))
+    const passed: string[] = []
     const found = await firstText(
       $,
       order(pool, turn, now, Math.random),
       new Map(facts.map(f => [f.id, f.text])),
       lookups,
+      passed,
     )
 
     turn.count += 1
+    turn.passed = [...turn.passed, ...passed.map(id => ({ id, at: now }))].slice(-KEPT)
 
     if (found === null) return
 
@@ -211,7 +232,7 @@ async function tick($: EngineInterface): Promise<void> {
 export async function resetFacts($: EngineInterface): Promise<void> {
   timer?.cancel()
   timer = undefined
-  turn = { count: 0, shown: [] }
+  turn = { count: 0, shown: [], passed: [] }
   session = undefined
   pending.clear()
   resetLookups()

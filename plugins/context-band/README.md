@@ -48,11 +48,11 @@ It shows:
   - GitHub, through `gh`: `2 pull requests need you`, `Checks failed on your pull request`;
   - the clock, the calendar and trivia: `The moon is 82% lit right now`, `12:34, all in a row`, `Crabs can taste with their feet`, `Python is named after Monty Python`.
 
-  A count that would be small or zero is not shown ("You sent 1 prompt today" never appears). Facts that need you (reviews waiting, failed checks, an approval, other sessions waiting) come first, every third turn while they are true. Next come things that just happened: a new record, a milestone, a special minute. The rest alternate between your own numbers and trivia, in random order, with none repeated until the others of its kind have had their turn. In a terminal session the band draws nothing: the terminal keeps its own status line.
+  A count that would be small or zero is not shown ("You sent 1 prompt today" never appears). Facts that need you (reviews waiting, failed checks, an approval, other sessions waiting) come first, every third turn while they are true, each at most every 10 minutes. Next come things that just happened: a new record, a milestone, a special minute. Of the rest, about two in three are your own numbers, each at most every 10 minutes, and the others trivia. The order is random, with none repeated until the others of its kind have had their turn. In a terminal session the band draws nothing: the terminal keeps its own status line.
 
 ## What it saves and runs
 
-- It keeps counts, records and today's file names (for "Most edited today") in the plugin's own store, a small JSON file under your Claude Code configuration folder on this computer. Nothing is sent anywhere.
+- It keeps counts and records, the names of tools and models used (for 60 days), today's file names (for "Most edited today"), the ids of recent sessions and the latest answers from GitHub. They are in the plugin's own store, a small JSON file under your Claude Code configuration folder on this computer. That file is never sent anywhere.
 - Words such as "please" and "sorry" are counted in your prompts and Claude's replies. The text of prompts and replies is never kept.
 - Facts about the project run `git`, and facts about GitHub run `gh`, both read-only. `gh` uses your own sign-in. If `gh` is missing or signed out, its facts are hidden.
 - The first time, it reads the dates (not the contents) of your old chat files, once, to work out the streaks.

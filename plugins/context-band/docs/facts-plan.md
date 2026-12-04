@@ -20,7 +20,7 @@
 - In a terminal session: count, but draw nothing, start no rotation and look nothing up.
 - No error may reach the session: a failed save, lookup or first fill is caught, and the fact does not show.
 - Match the code style of `hooks/pace.ts`: pure exported functions first, module state below them, comments that say why.
-- Tests: `"$CLAUDE_CODE_EXECPATH" plugin test plugins/context-band` from the repo root. Types: `npx -y -p typescript@5.9.3 tsc -p /private/tmp/claude-501/s/377388429459/scratchpad/tsc`; one error in `tests/billing.test.tsx` was there before.
+- Tests: `"$CLAUDE_CODE_EXECPATH" plugin test plugins/context-band` from the repo root. Types: the type check; one error in `tests/billing.test.tsx` was there before.
 - Commit on the current branch after each task. Never push or merge.
 
 ## Review focus

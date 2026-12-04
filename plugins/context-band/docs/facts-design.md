@@ -48,22 +48,24 @@ The points marked † are my calls, not the user's.
 **Rotation** †
 - A new fact every 20 seconds, as plain text in the song's place, cut with `…` if the band is narrow.
 - Boring numbers never show. Each count has a smallest number worth showing, in its `shows` column: "You sent 24 prompts today" starts at 15, so "You sent 1 prompt today" never appears. Nothing boring is needed as a filler, because trivia always has something to show.
-- The order of priority: facts that need the user, then things that just happened (a record, a milestone, a special minute), then the user's own numbers, then trivia. The first two take turns as described below. Of the other turns, about two in three go to the user's own numbers when there are any worth showing, and the rest to trivia, the clock and the calendar.
+- The order of priority: facts that need the user, then things that just happened (a record, a milestone, a special minute), then the user's own numbers, then trivia. The first two take turns as described below. Of the other turns, about two in three go to the user's own numbers when there are any worth showing, and the rest to trivia, the clock and the calendar. Each of the user's own numbers shows at most every 10 minutes, or the same few would fill the band.
 - Random order within each kind, and none comes back until the others of its kind have had their turn.
 - Facts that need the user (reviews waiting, failed checks, an approval, other sessions waiting) take every third turn while they are true, but each one at most every 10 minutes. Files not committed and commits not pushed are ordinary facts: they are nearly always true while Claude works, so they would nag.
 - Records start after 7 days of use, so that the first week does not announce one after another. A new record takes the next turn, at most once a day for each record. After that it is an ordinary fact ("now and then" in the `shows` column).
 - Milestones take the next turn when they happen.
 - Facts true for only a minute (12:34, a time that reads the same backwards, the clock hands overlapping) take the next turn, at most one every 15 minutes.
+- When a song stops, a new fact shows at once, never the one from before the song.
 - A fact with nothing to say is skipped. The `shows` column at the end gives each one's condition.
 
 **What "today" covers** †. All projects and sessions on this computer, terminal sessions included, by the computer's local date. Facts that say "here" or "this project" are about the current folder.
 
 **How some numbers are worked out** †
-- *Claude worked*: the minutes of the day in which at least one main turn was running, in any session. Time a turn spends waiting for the user's answer or permission does not count, here and in every other turn length. Two sessions at once count once, so it can never pass 24 hours. A map of the day's 1,440 minutes, merged across sessions, is enough.
+- *Claude worked*: the minutes of the day in which at least one main turn was running, in any session. Time a turn spends waiting for the user's answer or permission does not count, here and in every other turn length. Nor does time the computer sleeps: in an app session that is where the facts' own timer stood still, in a terminal session any 15 minutes in which nothing at all happened. Two sessions at once count once, so it can never pass 24 hours. A map of the day's 1,440 minutes, merged across sessions, is enough.
 - *Lines changed*: lines added and removed by Claude's Edit and Write calls, subagents included. Files changed by shell commands are missed.
 - *Days in a row*: days with at least one prompt. Today does not break the streak before its first prompt.
 - *Who counts*: only interactive sessions. Automated runs (`claude -p`, SDK scripts, scheduled tasks) add to nothing. The builder checks how to tell them apart; where it cannot be told, the session does not count.
-- *Milestones* count from install, and say so, because older prompts are unknown: "Prompt 1,000 since the crab came".
+- *Milestones* count from install, and say so, because older prompts are unknown: "Prompt 1,000 since the crab came". Each is announced once on the computer, on the day it is reached.
+- *A session*: one session id. A reload of the plugin is not another session; `/clear` and `/resume` are.
 - *3 hours without a break*: the user's prompts, in any session, with no gap over 30 minutes. It hides once the last prompt is over 30 minutes old.
 - *GitHub*: "pull requests need you" covers all of GitHub. The check and approval facts are about the pull request of the current branch; the others are about the current project or the user's account, as their text says.
 - *Other sessions wait for your answer*: each session notes when it starts and stops waiting on a question. A note older than 30 minutes is ignored, so a closed session does not count for long.
@@ -73,7 +75,7 @@ The points marked † are my calls, not the user's.
 
 Everything goes through the plugin's own store (`$.store`, the documented storage, shared by all sessions on the computer).
 
-- Saved: counts for each of the last 60 days †, lifetime totals, records, and today's file names for "Most edited today", which are cleared when a new day starts.
+- Saved: counts for each of the last 60 days †, with the names of the tools and models used, lifetime totals, records, recent session ids, GitHub's latest answers, and today's file names for "Most edited today", which are cleared when a new day starts.
 - Never saved: the text of prompts or replies. They are only counted, in memory.
 - Each session gathers its counts in memory and merges them into the store when a turn ends †, using the store's versioned write (`ifVersion`) and trying again on a conflict, so that sessions do not overwrite each other.
 - If a save fails, the band carries on and those counts may be lost.
@@ -118,11 +120,11 @@ Numbers are examples.
 | +412 −98 | lines Claude changed today | from 100 lines changed |
 | Longest turn today: 38m | length of each turn | from 10 minutes |
 | You sent 24 prompts today | prompts today | from 15 |
-| Top tool today: Bash, 212 times | tool calls | from 50 times |
+| Top tool today: Bash, 212 times | tool calls, MCP tools left out | from 50 times |
 | 9 subagents helped today | subagents | from 3 |
 | Most edited today: register.tsx, 17 times | file edits | from 5 times |
 | Claude wrote a novel's worth this week | output tokens | only when true |
-| Best recent streak: 12 days | days with a session | always |
+| Best recent streak: 12 days | days with a session | only when longer than the current one |
 | Busiest day yet: 5h 02m | length of each turn | only on a new record |
 | Twice as busy as last Friday | length of each turn | only when true |
 | Today's peak: 4 sessions at once | sessions | only from 2 |

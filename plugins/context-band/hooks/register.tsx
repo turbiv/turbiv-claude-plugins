@@ -421,9 +421,10 @@ export const register: Register = on => {
               <Text color={running.length > 0 ? 'text' : 'subtle'}>{label}</Text>
             )}
             {/* The bar is a picture, so it stands between two runs of text,
-                the gap on each side of it the Box's. */}
+                the gap on each side of it the Box's: the separator before it
+                ends at its dot, or the gap on the left comes out wider. */}
             <Box alignItems="center" columnGap="xs">
-              <Text dimColor>{SEPARATOR}</Text>
+              <Text dimColor>{SEPARATOR.trimEnd()}</Text>
               {Svg === undefined ? null : (
                 <Svg
                   source={barSvg(m.percent, m.from === undefined ? m.percent : m.from)}

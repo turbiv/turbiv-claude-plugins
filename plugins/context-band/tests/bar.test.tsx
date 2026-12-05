@@ -108,6 +108,8 @@ test('the band draws the bar beside its percent, with no squares or brain', asyn
   expect(bar?.source).toBe(barSvg(25))
   expect(texts).toMatch(/25%/)
   expect(texts).not.toMatch(/■|🧠/)
+  // The separator before the bar ends at its dot: the gap after it is the row's.
+  expect(texts.split('|')).toContain('  ·')
 })
 
 test('a new reading glides from the last one, and a repeat of it keeps the picture', async ($, on) => {

@@ -1,6 +1,6 @@
 # Band facts: design
 
-Status: approved by the user on 4 December 2026.
+Status: approved on 4 December 2026, built on 4 and 5 December 2026 as version 0.8.0.
 
 ## What and why
 
@@ -106,6 +106,34 @@ GitHub runs as `gh` with prompts turned off, and reads only. Git and GitHub fact
 - Tests cover the rotation, the hiding rules, streaks over midnight, merging from two sessions, and a missing or signed-out `gh`. They pass with `claude plugin test plugins/context-band` from the repo root.
 - The kept trivia has been checked against web sources.
 - The README describes the facts, what is saved and where, that word counts are taken from prompts, that `git` and `gh` are run, and how to delete the saved file after uninstalling.
+
+## Decided while building
+
+What you would notice:
+
+- A pull request's approval shows on the day it was given, not until it is merged.
+- "Commits not pushed" hides in a project that has no copy on a server: every commit would count.
+- "Mostly TypeScript" shows only from half of the code.
+- "You reviewed 5 pull requests" became "You gave 5 code reviews": GitHub counts reviews, and one pull request can have several.
+- A `git` or `gh` lookup that takes over 2 seconds loses its turn. Its answer shows later.
+- An interrupted answer does not count towards Claude's words. Time spent waiting for you is taken out of subagents' time too, but not out of background jobs.
+- There are at least 35 trivia, clock and calendar facts at any hour. The plan said 40, which the approved list does not hold.
+- "Pull requests need you" counts only reviews asked of you in person, and no drafts.
+
+Inside the code:
+
+- GitHub answers about a project are saved under a short code made from its folder and branch, so no project name is saved. They are dropped after a day.
+- The record of the busiest day is kept where the day's minutes are merged.
+- Background jobs are timed from their start and end, as nothing reports their length. Tool calls are not timed.
+- Names inside the code tell records, milestones and special minutes apart.
+- Smaller findings of the reviews were left as they are where the effect is rare and small, such as the hour of a clock change.
+
+How it was built:
+
+- The build plan was not sent for a separate approval before the work began.
+- Two faults in the saved record, found in its review, were fixed in the next step instead of at once.
+- The last step (README, wording, version) was reviewed together with the whole change.
+- The last three fixes, a few lines each, had no review of their own. Two of them have tests that fail without them; the third is a README sentence.
 
 ## The facts
 

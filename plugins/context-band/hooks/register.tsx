@@ -392,7 +392,7 @@ export const register: Register = on => {
 
     return (
       <Box width="100%" flexDirection="column">
-        <Box width="100%" justifyContent="space-between" alignItems="center" columnGap={2}>
+        <Box width="100%" justifyContent="space-between" alignItems="center" columnGap={2} paddingRight="sm">
           <Box alignItems="center" columnGap={1}>
             {Svg === undefined ? (
               <Text color={running.length > 0 ? 'suggestion' : 'subtle'}>

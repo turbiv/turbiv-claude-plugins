@@ -42,7 +42,7 @@ It shows:
     an estimate.
 
   A claude.ai login shows neither until its first response says which it is.
-- **On the right, the Spotify song or a fact** (macOS only for the song). A song that is playing shows as before; it asks Spotify only when it is already running, every 5 seconds, so it never launches it. A paused song does not count. Otherwise a new fact shows every 20 seconds, as plain text cut with `…` if the band is narrow. The kinds:
+- **On the right, the Spotify song or a fact** (macOS only for the song). A song that is playing shows as before; it asks Spotify only when it is already running, every 5 seconds, so it never launches it. A paused song does not count. Otherwise a new fact shows every 20 seconds, cut with `…` if the band is narrow, after a sign for its kind: `⚑` needs you, `✦` just happened, `◆` your own numbers, `✱` trivia. The kinds:
   - counted as Claude works: `6 days in a row`, `Claude worked 2h 14m`, `+412 −98` lines changed today, `Top tool today: Bash, 212 times`;
   - git, for the current project: `5 files not committed`, `Mostly TypeScript: 64% of the code`, `Last commit: 2 hours ago`;
   - GitHub, through `gh`: `2 pull requests need you`, `Checks failed on your pull request`;

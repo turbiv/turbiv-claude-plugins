@@ -1,5 +1,6 @@
 import { busyMinutes, dayOf, streaks, today } from './tally'
 import type { Day, Ledger } from './tally'
+import type { FactKind } from '../types'
 
 export { triviaFacts } from './trivia'
 
@@ -11,9 +12,7 @@ export { triviaFacts } from './trivia'
 // A fact whose number would read 0 or 1 where that is dull is left out: each
 // count has the smallest number worth showing.
 
-// needs: the user is wanted. now: it just happened. mine: the user's own
-// numbers. trivia: everything else.
-export type Kind = 'needs' | 'now' | 'mine' | 'trivia'
+export type Kind = FactKind
 export type Fact = { id: string; kind: Kind; text: string }
 
 const MAX_LENGTH = 45

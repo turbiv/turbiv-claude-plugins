@@ -20,6 +20,12 @@ export type Meter = {
 
 export type Track = { title: string; artist: string; isPlaying: boolean }
 
+// needs: the user is wanted. now: it just happened. mine: the user's own
+// numbers. trivia: everything else.
+export type FactKind = 'needs' | 'now' | 'mine' | 'trivia'
+
+export type ShownFact = { kind: FactKind; text: string }
+
 // `tool`: a call in flight in the main turn. The rest run in the background.
 export type ActivityKind = 'tool' | 'shell' | 'agent' | 'monitor' | 'workflow' | 'task'
 
@@ -51,7 +57,7 @@ declare module 'claude-code' {
       isListOpen: boolean
       pace: Pace
       awake: boolean
-      fact: string | null
+      fact: ShownFact | null
       // The session last added to "sessions today", by its id.
       countedSession: string | null
     }

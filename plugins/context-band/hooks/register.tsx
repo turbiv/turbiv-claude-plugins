@@ -8,7 +8,7 @@ import type {
   Timer,
 } from 'claude-code'
 
-import type { ActivityItem, Billing, Limit, Meter, Track } from '../types'
+import type { ActivityItem, Billing, FactKind, Limit, Meter, Track } from '../types'
 import { resetAwake } from './awake'
 import { hookCount, resetCounting, startCounting } from './count'
 import { breakdown, clipLabel, hookActivity, resetActivity, runningItems } from './activity'
@@ -41,6 +41,13 @@ const SPOTIFY_GREEN = '#1DB954'
 const SPOTIFY_POLL_MS = 5_000
 const SPOTIFY_TIMEOUT_MS = 4_000
 const TRACK_MAX_CHARS = 40
+
+const FACT_MARKS: Record<FactKind, { glyph: string; color: string }> = {
+  needs: { glyph: '⚑', color: 'warning' },
+  now: { glyph: '✦', color: 'suggestion' },
+  mine: { glyph: '◆', color: 'merged' },
+  trivia: { glyph: '✱', color: 'subtle' },
+}
 
 // Asks Spotify only when it is already running, so the poll never launches it.
 const SPOTIFY_SCRIPT = [
@@ -486,7 +493,10 @@ export const register: Register = on => {
               {song.artist === '' ? null : <Text dimColor>{` — ${clip(song.artist)}`}</Text>}
             </Text>
           ) : fun === null ? null : (
-            <Text wrap="truncate-end">{fun}</Text>
+            <Text wrap="truncate-end">
+              <Text color={FACT_MARKS[fun.kind].color}>{`${FACT_MARKS[fun.kind].glyph} `}</Text>
+              <Text color="text">{fun.text}</Text>
+            </Text>
           )}
         </Box>
         {isOpen

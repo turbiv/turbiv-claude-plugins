@@ -233,12 +233,12 @@ async function tick($: EngineInterface, isDue: boolean): Promise<void> {
     // A song may have begun during a slow lookup.
     if (found === null || (await isSongOn($))) return
 
+    const kind = pool.find(f => f.id === found.id)?.kind ?? 'trivia'
+
     turn.shown = [...turn.shown, { id: found.id, at: now }].slice(-KEPT)
-    await update($, fact, () => found.text)
+    await update($, fact, () => ({ kind, text: found.text }))
 
-    const isNews = pool.some(f => f.id === found.id && f.kind === 'now')
-
-    if (isNews && (found.id.startsWith(RECORD) || found.id.startsWith(MILESTONE))) await announce($, found.id, now)
+    if (kind === 'now' && (found.id.startsWith(RECORD) || found.id.startsWith(MILESTONE))) await announce($, found.id, now)
   } catch {
     // The fact is a nicety: nothing here may reach the session.
   } finally {

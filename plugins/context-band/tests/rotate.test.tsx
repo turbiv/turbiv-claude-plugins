@@ -324,6 +324,7 @@ test('a paused song gives way to a fact, with no pause sign', async ($, on) => {
   await boot($, on, { spotify: 'paused\tBlue Monday\tNew Order', surfaces: ['desktop'] })
   const text = await bandText($)
 
+  expect(text).toContain('✱ ')
   expect(text).not.toContain('⏸')
   expect(text).not.toContain('Blue Monday')
   expect(showsTrivia(text)).toBe(true)

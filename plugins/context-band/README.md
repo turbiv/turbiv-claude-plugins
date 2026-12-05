@@ -35,7 +35,7 @@ It shows:
   ![Every crab state: rows for idle, thinking, working, background, several and waiting; columns for the pace from calm to meltdown, then cooling down](docs/crab-states.png)
 
   The usual rate is learned, not set: only minutes in which the model actually wrote count, a burst counts for at most three times the usual rate, and each model has its own. It is kept between sessions in the plugin's own store (a small JSON file under your Claude Code configuration folder: numbers only, no prompts or replies; "What it saves and runs" below lists what else it keeps). Until the band has seen a model for a few minutes, it uses a guess of 2,500 tokens a minute. The level reads the stream as it arrives (about 4 characters to a token) and settles on the API's own count when each response ends.
-- **Context fill**: a 12-cell bar and percent, green below 40%, amber from 40%, red from 85%, then tokens used of the window.
+- **Context fill**: a rounded bar and the percent, green below 40%, amber from 40%, red from 85%, then tokens used of the window. At each new reading the bar glides from the level it showed to the new one (at once under Reduce Motion).
 - **What you spend**, decided per session from what the API reports:
   - on a Pro/Max subscription (its responses carry the 5-hour and 7-day windows): those windows, and when each resets;
   - on usage billing (an API key, or a pay-per-use Team/Enterprise seat signed in with claude.ai): the session's cost in USD,

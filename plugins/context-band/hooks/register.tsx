@@ -12,6 +12,7 @@ import type { ActivityItem, Billing, Limit, Meter, Track } from '../types'
 import { resetAwake } from './awake'
 import { hookCount, resetCounting, startCounting } from './count'
 import { breakdown, clipLabel, hookActivity, resetActivity, runningItems } from './activity'
+import { AMBER_FROM, BAR_HEIGHT, BAR_WIDTH, RED_FROM, barAlt, barSvg } from './bar'
 import { CRAB_HEIGHT, CRAB_WIDTH, crabAlt, crabSvg, moodOf } from './crab'
 import { hookPace, loadBaselines, resetPace, startPace } from './pace'
 import { followSong, resetFacts, startFacts } from './rotate'
@@ -34,17 +35,7 @@ const isListOpen = atom({ plugin: 'context-band', key: 'isListOpen' } as const, 
 
 const LIST_LABEL_MAX_CHARS = 80
 
-const BAR_CELLS = 12
-// One glyph for both halves of the bar, so filled and empty cells are the
-// same width in any font; only the colour tells them apart. A square sits
-// on the text's baseline and rises to about capital height, so the bar
-// lines up with the words beside it; the block elements (▁ to █) hang from
-// the bottom of the line instead and read as too low.
-const BAR_GLYPH = '■'
 const SEPARATOR = '  ·  '
-
-const AMBER_FROM = 40
-const RED_FROM = 85
 
 const SPOTIFY_GREEN = '#1DB954'
 const SPOTIFY_POLL_MS = 5_000
@@ -136,17 +127,36 @@ const billingOf = (): Billing => {
   return isApiKey || hasResponse ? 'api' : 'pending'
 }
 
+// The level the bar glides from: what it showed before the percent last
+// changed. A reading with the same percent keeps it, so the bar's picture stays
+// the same and does not glide again.
+const fromOf = (before: Meter | null, percent: number | null): number | null => {
+  if (before === null) {
+    return percent
+  }
+
+  if (before.percent !== percent) {
+    return before.percent
+  }
+
+  // A meter kept from before 0.9.0 has none.
+  return before.from === undefined ? percent : before.from
+}
+
 const toMeter = (
   context: SessionContextUsage,
   rateLimits: SessionRateLimit[],
   cost: SessionCost | undefined,
+  before: Meter | null,
 ): Meter => {
   observe(context, rateLimits, cost)
+  const percent = context.percent ?? null
 
   return {
     tokens: context.tokens ?? null,
     window: context.window,
-    percent: context.percent ?? null,
+    percent,
+    from: fromOf(before, percent),
     usd: cost?.usd ?? null,
     billing: billingOf(),
     limits: rateLimits.map(({ kind, percentUsed, resetsAt }) => ({
@@ -215,13 +225,6 @@ const level = (percent: number): 'success' | 'warning' | 'error' => {
   }
 
   return percent >= AMBER_FROM ? 'warning' : 'success'
-}
-
-const filledCells = (percent: number): number => {
-  const cells = Math.round((percent / 100) * BAR_CELLS)
-
-  // Any use at all shows at least one cell.
-  return Math.max(percent > 0 ? 1 : 0, Math.min(BAR_CELLS, cells))
 }
 
 const clip = (text: string): string =>
@@ -321,7 +324,7 @@ export const register: Register = on => {
     await loadBaselines($)
     const usage = await $.session.usage()
     await detectBilling($, usage.cost?.usd ?? null)
-    await update($, meter, () => toMeter(usage.context, usage.rateLimits, usage.cost))
+    await update($, meter, before => toMeter(usage.context, usage.rateLimits, usage.cost, before))
 
     if ((await $.session.surfaces()).some(surface => surface !== 'terminal')) {
       startFacts($, startSpotify($))
@@ -344,7 +347,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', async ($, e, next) => {
-    await update($, meter, () => toMeter(e.context, e.rateLimits, e.cost))
+    await update($, meter, before => toMeter(e.context, e.rateLimits, e.cost, before))
 
     return next(e)
   })
@@ -352,7 +355,7 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
     const usage = await $.session.usage()
-    await update($, meter, () => toMeter(usage.context, usage.rateLimits, usage.cost))
+    await update($, meter, before => toMeter(usage.context, usage.rateLimits, usage.cost, before))
 
     return result
   })
@@ -373,9 +376,7 @@ export const register: Register = on => {
 
     const { Box, Button, Svg, Text } = $.ui.resolve(e)
     const now = await $.clock.now()
-    const percent = m.percent ?? 0
-    const filled = filledCells(percent)
-    const color = level(percent)
+    const color = level(m.percent ?? 0)
     const mood = moodOf(running, e.props.isWorking, await read($, awake))
     const temper = await read($, pace)
     const isSeveral = running.length > 1
@@ -412,63 +413,71 @@ export const register: Register = on => {
             ) : (
               <Text color={running.length > 0 ? 'text' : 'subtle'}>{label}</Text>
             )}
-            <Text>
-              <Text dimColor>{SEPARATOR}</Text>
-              <Text>🧠 </Text>
-              <Text mono color={color}>
-                {BAR_GLYPH.repeat(filled)}
+            {/* The bar is a picture, so it stands between two runs of text,
+                the gap on each side of it the Box's. */}
+            <Box alignItems="center" columnGap="xs">
+              <Text>
+                <Text dimColor>{SEPARATOR}</Text>
+                <Text>🧠</Text>
               </Text>
-              <Text mono color="subtle">
-                {BAR_GLYPH.repeat(BAR_CELLS - filled)}
-              </Text>
-              {m.percent === null ? (
-                <Text dimColor> –</Text>
-              ) : (
-                <Text tabular weight="semibold" color={color}>
-                  {` ${m.percent}%`}
-                </Text>
+              {Svg === undefined ? null : (
+                <Svg
+                  source={barSvg(m.percent, m.from === undefined ? m.percent : m.from)}
+                  alt={barAlt(m.percent)}
+                  width={BAR_WIDTH}
+                  height={BAR_HEIGHT}
+                />
               )}
-              <Text dimColor>{SEPARATOR}</Text>
-              {m.tokens === null ? null : (
-                <Text tabular color="text">
-                  {compact(m.tokens)}
+              <Text>
+                {m.percent === null ? (
+                  <Text dimColor>–</Text>
+                ) : (
+                  <Text tabular weight="semibold" color={color}>
+                    {`${m.percent}%`}
+                  </Text>
+                )}
+                <Text dimColor>{SEPARATOR}</Text>
+                {m.tokens === null ? null : (
+                  <Text tabular color="text">
+                    {compact(m.tokens)}
+                  </Text>
+                )}
+                <Text dimColor>
+                  {m.tokens === null ? '' : ' / '}
+                  {compact(m.window)}
                 </Text>
-              )}
-              <Text dimColor>
-                {m.tokens === null ? '' : ' / '}
-                {compact(m.window)}
-              </Text>
-              {shownLimits(m).map(limit => {
-                const reset = resetLabel(limit.kind, limit.resetsAt, now)
+                {shownLimits(m).map(limit => {
+                  const reset = resetLabel(limit.kind, limit.resetsAt, now)
 
-                return (
-                  <Text key={limit.kind}>
-                    <Text dimColor>
-                      {SEPARATOR}
-                      {LIMIT_LABELS[limit.kind] ?? limit.kind}{' '}
-                    </Text>
-                    {limit.percentUsed === null ? (
-                      <Text dimColor>–</Text>
-                    ) : (
-                      <Text tabular color={level(limit.percentUsed)}>
-                        {`${Math.round(limit.percentUsed)}%`}
+                  return (
+                    <Text key={limit.kind}>
+                      <Text dimColor>
+                        {SEPARATOR}
+                        {LIMIT_LABELS[limit.kind] ?? limit.kind}{' '}
                       </Text>
-                    )}
-                    {reset === null ? null : <Text dimColor>{` ↻ ${reset}`}</Text>}
+                      {limit.percentUsed === null ? (
+                        <Text dimColor>–</Text>
+                      ) : (
+                        <Text tabular color={level(limit.percentUsed)}>
+                          {`${Math.round(limit.percentUsed)}%`}
+                        </Text>
+                      )}
+                      {reset === null ? null : <Text dimColor>{` ↻ ${reset}`}</Text>}
+                    </Text>
+                  )
+                })}
+                {/* USD only on usage billing: on a subscription it is not what is
+                    paid, and before the first response it is not yet known which. */}
+                {m.billing !== 'api' || m.usd === null ? null : (
+                  <Text>
+                    <Text dimColor>{SEPARATOR}</Text>
+                    <Text tabular color="suggestion">
+                      {`$${m.usd.toFixed(2)}`}
+                    </Text>
                   </Text>
-                )
-              })}
-              {/* USD only on usage billing: on a subscription it is not what is
-                  paid, and before the first response it is not yet known which. */}
-              {m.billing !== 'api' || m.usd === null ? null : (
-                <Text>
-                  <Text dimColor>{SEPARATOR}</Text>
-                  <Text tabular color="suggestion">
-                    {`$${m.usd.toFixed(2)}`}
-                  </Text>
-                </Text>
-              )}
-            </Text>
+                )}
+              </Text>
+            </Box>
           </Box>
           {song?.isPlaying === true ? (
             <Text wrap="truncate-end">

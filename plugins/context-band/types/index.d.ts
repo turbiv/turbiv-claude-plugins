@@ -10,6 +10,9 @@ export type Meter = {
   tokens: number | null
   window: number
   percent: number | null
+  // The percent the bar showed before the last change, so it glides from
+  // there. Absent in a meter kept from before 0.9.0.
+  from?: number | null
   usd: number | null
   billing: Billing
   limits: Limit[]

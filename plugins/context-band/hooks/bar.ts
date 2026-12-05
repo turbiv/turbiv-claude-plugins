@@ -5,7 +5,7 @@
 // gives the same picture, so a redraw for anything else leaves the bar still.
 
 export const BAR_WIDTH = 80
-export const BAR_HEIGHT = 8
+export const BAR_HEIGHT = 10
 
 export const AMBER_FROM = 40
 export const RED_FROM = 85

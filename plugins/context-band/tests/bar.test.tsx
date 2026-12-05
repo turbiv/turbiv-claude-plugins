@@ -100,14 +100,14 @@ const barIn = async ($: any) => {
   return { bar: bar?.props, texts: texts.join('|') }
 }
 
-test('the band draws the bar beside its percent, in place of the text squares', async ($, on) => {
+test('the band draws the bar beside its percent, with no squares or brain', async ($, on) => {
   await start($, on)
   const { bar, texts } = await barIn($)
 
   expect(bar?.alt).toBe('Context 25% full')
   expect(bar?.source).toBe(barSvg(25))
   expect(texts).toMatch(/25%/)
-  expect(texts).not.toMatch(/■/)
+  expect(texts).not.toMatch(/■|🧠/)
 })
 
 test('a new reading glides from the last one, and a repeat of it keeps the picture', async ($, on) => {

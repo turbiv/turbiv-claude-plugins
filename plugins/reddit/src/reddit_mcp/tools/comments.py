@@ -762,7 +762,7 @@ def register(mcp: Any, ctx: ServerContext) -> None:
             raise ToolError(unavailable_feature("global search"))
         if len(subs) > MAX_SUBREDDITS:
             raise InputError(f"at most {MAX_SUBREDDITS} subreddits per call")
-        window = resolve_window(time, after, before)
+        window = resolve_window(time, after, before, now=ctx.client.now())
 
         body = q.archive_body()
         local_filter = q.has_exclusions  # exclusions are applied here (probes, Session 3)

@@ -663,7 +663,7 @@ def register(mcp: Any, ctx: ServerContext) -> None:
         was created."""
         user = _user_name(username)
         limit = _clamp(limit, 1, 25, "limit")
-        window = resolve_window(None if (after or before) else time, after, before)
+        window = resolve_window(None if (after or before) else time, after, before, now=client.now())
         notes: list[str] = [
             "No account age: the archive does not hold account creation dates.",
         ]
@@ -1009,7 +1009,7 @@ def register(mcp: Any, ctx: ServerContext) -> None:
         sent_before = client.call_requests
         if time is None and after is None and before is None:
             time = "3 months"
-        window = resolve_window(time, after, before)
+        window = resolve_window(time, after, before, now=client.now())
         now = int(client.now())
         if window.after is None and not all_time:
             raise InputError(

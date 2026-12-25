@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastmcp import Client
 
-from reddit_mcp.arctic import parse_freshness
+from reddit_mcp.arctic import ArchiveUnavailable, parse_freshness
 from reddit_mcp.server import build_server
 from support import PROBE_TIME, load_fixture
 
@@ -52,6 +52,22 @@ async def test_archive_status_tool(client, fake_archive):
     assert data["summary"].startswith("The archive API is up. Newest post is 25 s old.")
     assert {c["name"] for c in data["components"]} >= {"api", "archiver", "archiverTrailing"}
     assert fake_archive.paths() == ["STATUS"]
+
+
+@pytest.mark.anyio
+async def test_archive_status_reports_a_server_fault_the_status_page_misses(client, fake_archive):
+    fake_archive.add("comments/tree", (500, {"data": None, "error": "Technical difficulties"}), {"data": []})
+    fake_archive.add_status()
+    async with Client(build_server(client)) as c:
+        with pytest.raises(ArchiveUnavailable):
+            await client.get("comments/tree", {"link_id": "wi7uhk"})
+        down = (await c.call_tool("archive_status", {})).data
+        await client.get("comments/tree", {"link_id": "wi7uhk"})
+        up = (await c.call_tool("archive_status", {})).data
+    assert down["available"] is False
+    assert down["summary"].startswith("The archive API is not answering: the last request, at 2026-11-20 22:32 UTC, got")
+    assert "Technical difficulties" in down["summary"]
+    assert up["available"] is True and up["summary"].startswith("The archive API is up.")
 
 
 @pytest.mark.anyio

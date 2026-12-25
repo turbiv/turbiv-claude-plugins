@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 
@@ -88,11 +89,18 @@ class ComponentStatus:
     raw: dict[str, Any] = field(default_factory=dict)
 
 
+def _when(ms: Any) -> str:
+    if not isinstance(ms, (int, float)):
+        return str(ms)
+    return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+
 class ArchiveUnavailable(ArchiveError):
-    """E3: 5xx, Cloudflare 52x/530, DNS failure, refused connection or timeout.
+    """E3: 5xx, Cloudflare 52x/530, a redirect, DNS failure, refused connection or timeout.
 
     `components` comes from the status feed on its own host. `status_error` says why the
-    feed itself could not be read, when that happened.
+    feed itself could not be read, when that happened. `server_fault` means the answer itself
+    shows that the query is not to blame, whatever the status feed says.
     """
 
     kind = "archive_unavailable"
@@ -103,9 +111,11 @@ class ArchiveUnavailable(ArchiveError):
         *,
         components: list[ComponentStatus] | None = None,
         status_error: str | None = None,
+        server_fault: bool = False,
         attempts: list[Attempt] | None = None,
     ):
         self.cause = cause
+        self.server_fault = server_fault
         self.components = components or []
         self.status_error = status_error
         api = next((c for c in self.components if c.name == "api"), None)
@@ -114,7 +124,9 @@ class ArchiveUnavailable(ArchiveError):
         elif api is not None and api.is_available is False:
             verdict = "the status page says the API is down"
             if api.failed_at:
-                verdict += f" (failed at {api.failed_at})"
+                verdict += f" (since {_when(api.failed_at)})"
+        elif api is not None and api.is_available and server_fault:
+            verdict = "the status page still says the API is up, but this answer shows that it is not"
         elif api is not None and api.is_available:
             verdict = (
                 "the status page says the API is up, so this may be a passing fault or an "
@@ -123,12 +135,17 @@ class ArchiveUnavailable(ArchiveError):
         else:
             verdict = "the status page gave no verdict"
         parts = [f"archive unavailable: {cause}; {verdict}."]
+        if server_fault:
+            parts.append(
+                "The fault is on the archive's server, not in the query: do not reword it or repeat it now. "
+                "Try once more later."
+            )
         if self.components:
             parts.append(
                 "Components: "
                 + ", ".join(
                     f"{c.name} {'up' if c.is_available else 'down' if c.is_available is False else 'unknown'}"
-                    + (f" (failed at {c.failed_at})" if c.failed_at else "")
+                    + (f" since {_when(c.failed_at)}" if c.is_available is False and c.failed_at else "")
                     for c in self.components
                 )
                 + "."
@@ -139,7 +156,7 @@ class ArchiveUnavailable(ArchiveError):
     @property
     def outage(self) -> bool:
         """True when this looks like an outage, False when it looks like a query error."""
-        if self.status_error:
+        if self.server_fault or self.status_error:
             return True
         api = next((c for c in self.components if c.name == "api"), None)
         return not (api is not None and api.is_available)

@@ -1,6 +1,6 @@
 [project]
 name = "reddit-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Keyless, read-only Reddit research MCP server over the Arctic Shift archive API"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -321,3 +321,32 @@ No request went to reddit.com.
   them, and so it no longer shows the archived post and comment totals (`_meta`). `subreddit_info` still asks
   for the full object.
 - `description` and `quarantine` were not tested, so they are not in the whitelist.
+
+## Outage, December 2026
+
+**Fact:** run on 2026-12-25 between 22:37 and 22:43 UTC, one request at a time: 24 probes of the archive and
+one of the status page, 3 s apart, then 6 calls through the tools. No request went to reddit.com. **The archive
+answered none of them with data.**
+
+| What was varied | Answer |
+|---|---|
+| `posts/ids`, `posts/search`, `comments/search`, `comments/tree`, `subreddits/search`, `/` | 301 or 500, at random |
+| HTTP/2, HTTP/1.1, IPv6, parameter order, epoch dates, trailing slash, no `Accept`, `X-Forwarded-Proto` | 301 or 500, at random |
+| five paths that do not exist (`/api/nosuchpath1` …) | 500, 500, 301, 301, 301 |
+| the same URL three more times, 3 s apart | 301 each time, two of them from Cloudflare's cache (`cf-cache-status: HIT`) |
+
+- **The 500** is `{"data": null, "error": "Technical difficulties"}`, without the `x-powered-by: Express` header of a
+  normal answer. It comes for paths that do not exist too, so the archive never looks at the query. In October 2026
+  a failure of `author` queries only said `Internal server error` instead
+  ([issue #89](https://github.com/ArthurHeitmann/arctic_shift/issues/89)).
+- **The 301** is an nginx page (`nginx/1.18.0 (Ubuntu)`) whose `Location` is the URL that was asked for. Following it
+  loops.
+- **The status page was wrong about the API:** `api.isAvailable` was true in every reading. It showed the four ingest
+  components down since 2026-12-22 20:55 UTC, and the newest post at 2026-12-17 18:10 UTC.
+- **The maintainer** wrote on 2026-12-21 that something broke, that they are travelling without access to the server,
+  and that they do not know when it will be back
+  ([issue #99](https://github.com/ArthurHeitmann/arctic_shift/issues/99)). On 2026-12-24: "We just have to wait"
+  ([issue #104](https://github.com/ArthurHeitmann/arctic_shift/issues/104)).
+
+**So the client does not repeat a 301 or a 500.** No repeat helped, and a repeated 301 often comes from
+Cloudflare's cache. It reports a server fault (`ArchiveUnavailable.server_fault`) and says that rewording the query is no use.

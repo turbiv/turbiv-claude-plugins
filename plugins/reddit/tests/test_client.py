@@ -235,6 +235,62 @@ async def test_5xx_with_status_up_is_not_called_an_outage(client, fake_archive):
     assert fake_archive.paths() == ["posts/search", "STATUS"]
 
 
+def redirect_to(address):
+    """nginx's answer during the outage of December 2026 (docs/probes.md, "Outage, December 2026")."""
+    body = "<html>\n<head><title>301 Moved Permanently</title></head>\n</html>"
+    return lambda request: httpx.Response(301, text=body, headers={"location": address or str(request.url)})
+
+
+async def test_redirect_to_the_same_address_is_a_server_fault(client, fake_archive):
+    fake_archive.add("posts/search", redirect_to(None)).add_status()
+    with pytest.raises(ArchiveUnavailable) as e:
+        await client.get("posts/search", {"subreddit": "x"}, fields=["id", "title"])
+    assert e.value.outage  # although the status page says the API is up
+    msg = str(e.value)
+    assert msg.startswith("archive unavailable: HTTP 301 that redirects to the same address")
+    assert "on the archive's server, not in the query" in msg
+    assert "this kind of query" not in msg
+    assert fake_archive.paths() == ["posts/search", "STATUS"]  # not followed, not repeated
+
+
+async def test_redirect_elsewhere_names_the_address_and_is_not_followed(client, fake_archive):
+    fake_archive.add("posts/search", redirect_to("https://moved.test/v2/posts/search?subreddit=x")).add_status()
+    with pytest.raises(ArchiveUnavailable) as e:
+        await client.get("posts/search", {"subreddit": "x"}, fields=["id"])
+    assert "HTTP 301 that redirects to https://moved.test/v2/posts/search" in str(e.value)
+    assert fake_archive.paths() == ["posts/search", "STATUS"]
+
+
+async def test_technical_difficulties_is_an_outage_whatever_the_status_page_says(client, fake_archive):
+    fake_archive.add("comments/tree", (500, {"data": None, "error": "Technical difficulties"})).add_status()
+    with pytest.raises(ArchiveUnavailable) as e:
+        await client.get("comments/tree", {"link_id": "wi7uhk"})
+    assert e.value.outage
+    msg = str(e.value)
+    assert msg.startswith('archive unavailable: HTTP 500 ("Technical difficulties")')
+    assert "on the archive's server, not in the query" in msg
+    assert fake_archive.paths() == ["comments/tree", "STATUS"]
+
+
+async def test_other_500_text_is_shown_and_may_still_be_the_query(client, fake_archive):
+    fake_archive.add("posts/search", (500, {"data": None, "error": "Internal server error"})).add_status()
+    with pytest.raises(ArchiveUnavailable) as e:
+        await client.get("posts/search", {"author": "someone"}, fields=["id"])
+    assert not e.value.outage
+    assert '("Internal server error")' in str(e.value) and "this kind of query" in str(e.value)
+
+
+async def test_down_components_show_a_readable_time(client, fake_archive):
+    status = load_fixture("status/status-2026-11-20.json")
+    status["archiver"] = {**status["archiver"], "isAvailable": False, "failedAt": 1797972903769}
+    status["api"] = {**status["api"], "isAvailable": True, "failedAt": 1798238266868}
+    fake_archive.add("posts/search", (500, "x")).add_status(status)
+    with pytest.raises(ArchiveUnavailable) as e:
+        await client.get("posts/search", {"subreddit": "x"}, fields=["id"])
+    assert "archiver down since 2026-12-22 20:55 UTC" in str(e.value)
+    assert "api up" in str(e.value) and "api up since" not in str(e.value)
+
+
 async def test_cloudflare_530_with_status_down_is_an_outage(client, fake_archive):
     status = load_fixture("status/status-2026-11-20.json")
     status["api"] = {**status["api"], "isAvailable": False, "failedAt": 1795213000000}

@@ -108,6 +108,8 @@ def register(mcp, ctx: ServerContext) -> None:
 - **Clock and counters:** `client.now()` (wall clock) and `await client.sleep(s)` are the clock tools use, so
   tests run on the fake clock. `client.call_requests` is the HTTP requests of the current tool call;
   `client.request_count` counts the whole client.
+- **`client.server_fault`:** `(epoch seconds, cause)` after an answer that proves a server fault, `None` again once
+  the archive answers. `archive_status` uses it, because the status page can say "up" during an outage.
 - **Pacing:** one request in flight, and at least `min_interval` seconds (default 1 s, floor 0.5 s) between the
   end of one request and the start of the next (R1). Calls from parallel tools queue behind each other.
 - **The cache:**
@@ -144,7 +146,7 @@ All errors are raised by the client. With `archive_tool`, a tool rarely needs to
 | `QueryRejected` | HTTP 400 or another 4xx, or an `error` member in a 200 answer | `.error` is the archive's text, verbatim (E4) |
 | `QueryTooHeavy` | HTTP 422 after 2 retries; each retry halved `limit` (E2) | `.attempts`, `.suggestions`, `.fast`: True when every 422 came in under 1 s, which means the archive is busy, not that the query is invalid (probes Q7) |
 | `RateLimited` | HTTP 429 twice. The client waited for `x-ratelimit-reset-at`, at most 65 s, between the two (E1) | |
-| `ArchiveUnavailable` | 5xx, Cloudflare 52x/530, DNS failure, refused connection, timeout, or a body that is not JSON (E3) | `.outage` is False when the status page says the API is up; then it is more likely a query error. `.components`, `.status_error`. The text says there is no fallback to reddit.com (E5) |
+| `ArchiveUnavailable` | 5xx, Cloudflare 52x/530, a redirect, DNS failure, refused connection, timeout, or a body that is not JSON (E3). Never repeated, and a redirect is never followed | `.server_fault` is True for a redirect and for the archive's own "Technical difficulties": the query is not to blame, whatever the status page says. `.outage` is then True; else it is False when the status page says the API is up, because then it is more likely a query error. `.components`, `.status_error`. The text says there is no fallback to reddit.com (E5) |
 
 To narrow a query yourself, pass `retry_422=0` and catch `QueryTooHeavy`. `deep_search` does this.
 

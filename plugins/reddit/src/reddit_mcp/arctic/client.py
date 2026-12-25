@@ -13,7 +13,8 @@ What it enforces, with the rule IDs from `docs/research/synthesis.md`:
 - T8: relative date offsets (`3m`, `2d`) are never sent; only epoch seconds.
 - E1: 429 waits for the reset (at most 65 s) and retries once.
 - E2: 422 retries at most twice, 1-3 s apart, halving `limit` each time.
-- E3: 5xx / 52x / DNS / timeout -> `ArchiveUnavailable`, with the status feed's verdict.
+- E3: 5xx / 52x / 3xx / DNS / timeout -> `ArchiveUnavailable`, with the status feed's verdict.
+  Never repeated and, for a redirect, never followed.
 - E4: 400 -> `QueryRejected` with the archive's error text verbatim.
 """
 
@@ -127,6 +128,10 @@ _FIELDS_REQUIRED = {
 _KEYWORD_PARAMS = ("query", "title", "selftext", "body")
 _SCOPE_PARAMS = ("subreddit", "author", "link_id", "parent_id")
 
+# The archive's own notice for a general outage: it gives it for any path, even one that does not exist
+# (docs/probes.md, "Outage, December 2026"). A failure of one kind of query says "Internal server error".
+OUTAGE_TEXT = "technical difficulties"
+
 # R7: data older than this cannot change in the archive any more.
 FINAL_AGE = 72 * 3600
 
@@ -221,6 +226,8 @@ class ArcticShiftClient:
         self._blocked_until = 0.0  # after a 429, no request goes out before this (E1)
         self.request_count = 0  # real HTTP requests sent by this client in all (not cache hits)
         self._status_cache: tuple[float, dict[str, Any]] | None = None
+        # (epoch seconds, cause) of a server fault, until the archive answers a request again.
+        self.server_fault: tuple[float, str] | None = None
 
     async def aclose(self) -> None:
         await self._http.aclose()
@@ -459,8 +466,11 @@ class ArcticShiftClient:
                 self._blocked_until = self._clock() + wait  # the next call waits too (E1)
                 raise RateLimited(wait, attempts=[attempt, attempt2])
             attempt = attempt2
-        if resp.status_code >= 500:  # includes Cloudflare 52x and 530 (error 1033)
-            await self._raise_unavailable(f"HTTP {resp.status_code}", [attempt], url)
+        if resp.status_code >= 500 or 300 <= resp.status_code < 400:  # with Cloudflare 52x and 530 (error 1033)
+            cause, server_fault = _fault(resp)
+            await self._raise_unavailable(cause, [attempt], url, server_fault=server_fault)
+        if url != self.settings.status_url:
+            self.server_fault = None
         return resp, attempt
 
     async def _paced(self, url: str, params: dict[str, Any]) -> tuple[httpx.Response, Attempt]:
@@ -495,14 +505,22 @@ class ArcticShiftClient:
         await self._raise_unavailable(cause, [attempt], url)
         raise AssertionError("unreachable")  # pragma: no cover
 
-    async def _raise_unavailable(self, cause: str, attempts: list[Attempt], url: str) -> None:
+    async def _raise_unavailable(
+        self, cause: str, attempts: list[Attempt], url: str, *, server_fault: bool = False
+    ) -> None:
         if url == self.settings.status_url:
             raise ArchiveUnavailable(cause, status_error=cause, attempts=attempts)
+        if server_fault:
+            self.server_fault = (self.now(), cause)
         try:
             body = await self.status(max_age=30.0)
         except ArchiveUnavailable as e:
-            raise ArchiveUnavailable(cause, status_error=e.status_error, attempts=attempts) from None
-        raise ArchiveUnavailable(cause, components=parse_components(body), attempts=attempts)
+            raise ArchiveUnavailable(
+                cause, status_error=e.status_error, server_fault=server_fault, attempts=attempts
+            ) from None
+        raise ArchiveUnavailable(
+            cause, components=parse_components(body), server_fault=server_fault, attempts=attempts
+        )
 
     def _rate_limit_wait(self, resp: httpx.Response) -> float:
         cap = self.settings.max_rate_limit_wait
@@ -553,6 +571,28 @@ class ArcticShiftClient:
             before = params.get("before")
             return before is not None and _is_epoch(before) and now - float(before) > FINAL_AGE
         return False
+
+
+def _fault(resp: httpx.Response) -> tuple[str, bool]:
+    """What a 3xx or 5xx answer says, and whether it proves that the query is not to blame."""
+    cause = f"HTTP {resp.status_code}"
+    if resp.status_code < 400:
+        location = resp.headers.get("location")
+        if not location:
+            return f"{cause} without an address to go to", True
+        asked, target = resp.request.url, resp.request.url.join(location)
+        bare = target.copy_with(query=None, fragment=None)
+        if bare == asked.copy_with(query=None) and target.params == asked.params:
+            return f"{cause} that redirects to the same address, an endless loop", True
+        return f"{cause} that redirects to {bare}, which this server does not follow", True
+    try:
+        body = resp.json()
+    except ValueError:
+        return cause, False
+    text = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return cause, False
+    return f'{cause} ("{text.strip()[:200]}")', text.strip().lower() == OUTAGE_TEXT
 
 
 def _error_text(resp: httpx.Response) -> str:
